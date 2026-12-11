@@ -31,7 +31,7 @@ const (
 	ModeCommand
 	ModeConfirmCommand
 	ModeColorscheme
-	ModeConfirmAtlantis
+	ModeConfirmAtlantis // identifies invalidated Atlantis input; the dialog is an overlay
 )
 
 type Model struct {
@@ -139,11 +139,10 @@ type Model struct {
 	invalidatedPRModal Mode
 	commandCursor      int // selected index in command palette list
 
-	prActions           map[app.PRKey]*prActionQueue
-	prActionToken       uint64
-	prConfirmationToken uint64
-	prConfirmationPage  int
-	recentPlans         map[recentPlanKey]time.Time
+	prActions      map[app.PRKey]*prActionQueue
+	prActionToken  uint64
+	prConfirmation prActionConfirmation
+	recentPlans    map[recentPlanKey]time.Time
 }
 
 type SummaryMode int

@@ -18,8 +18,11 @@ func keyUpdateResult(m Model, msg tea.Msg) (Model, tea.Cmd) {
 	return next.(Model), cmd
 }
 
-func runConfirmAction(m Model) (Model, tea.Cmd) {
-	return keyUpdate(openCommandAndType(m, "confirm-action"), "enter")
+func assertAtlantisPrompt(t *testing.T, m Model) {
+	t.Helper()
+	if !strings.Contains(stripANSI(m.View().Content), "Checked head:") {
+		t.Fatal("confirmation dialog did not open automatically")
+	}
 }
 
 func queuedPlanModel(t *testing.T, confirm bool) (Model, *commentRecordingGitHub, model.PullRequest, model.PullRequest) {
@@ -94,33 +97,71 @@ func TestPRActionConfirmationIsScoped(t *testing.T) {
 	m, provider, a, b := queuedPlanModel(t, false)
 	provider.getPR.Checks = []model.Check{{Context: "atlantis/plan", State: "PENDING"}}
 	m, verify := keyUpdate(m, "P")
-	m, post := keyUpdateResult(m, commandResult[prActionResult](t, verify))
-	if post != nil || m.mode != ModeInbox || !strings.Contains(stripANSI(m.inboxMetaRow(a, true, 70)), "confirm plan") {
-		t.Fatal("guard took over the view or did not park on its row")
-	}
 	m = pressSpecial(m, tea.KeyDown)
-	m, _ = runConfirmAction(m)
-	if m.mode == ModeConfirmAtlantis {
-		t.Fatalf("confirmation for #%d opened from #%d", a.Number, b.Number)
+	m = typeComment(pressKey(m, "c"), "draft on second PR")
+	m, post := keyUpdateResult(m, commandResult[prActionResult](t, verify))
+	if post != nil || !strings.Contains(stripANSI(m.inboxMetaRow(a, true, 70)), "confirm plan") {
+		t.Fatal("guard did not hold the post or update its row")
 	}
-	m, refreshB := keyUpdate(m, "r")
-	provider.getPR = b
-	m = deliver(m, commandResult[prActionResult](t, refreshB))
-	m = pressSpecial(m, tea.KeyUp)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
-	for _, want := range []string{"atlantis plan on #9765?", "old", "still running", "send anyway"} {
+	assertAtlantisPrompt(t, m)
+	for _, want := range []string{"atlantis plan on #9765?", a.Repo, "old", "still running", "ctrl+y send anyway"} {
 		if !strings.Contains(atlantisDialogText(m), want) {
 			t.Errorf("dialog %q does not contain %q", atlantisDialogText(m), want)
 		}
 	}
-	m, wait := keyUpdate(m, "r") // A modal must not treat inputs as normal shortcuts.
-	if wait != nil {
-		t.Fatal("dialog routed r to the normal context")
+	for _, key := range []string{"r", "y", "enter"} {
+		var wait tea.Cmd
+		m, wait = keyUpdate(m, key)
+		if wait != nil || m.comment != "draft on second PR" {
+			t.Fatalf("%s acted on the dialog or the editor underneath it", key)
+		}
 	}
 	m, next := keyUpdate(m, "esc")
-	if next != nil || m.mode != ModeInbox || len(provider.comments) != 0 {
-		t.Fatalf("cancel changed view or posted: mode=%v, comments=%v", m.mode, provider.comments)
+	current, _ := m.current()
+	if next != nil || m.mode != ModeComment || current.Number != b.Number ||
+		m.comment != "draft on second PR" || len(provider.comments) != 0 {
+		t.Fatalf("cancel changed editor or posted: mode=%v, PR=%d, draft=%q, comments=%v", m.mode, current.Number, m.comment, provider.comments)
+	}
+}
+
+func TestPRActionConfirmationDoesNotReplaceAnUnansweredPrompt(t *testing.T) {
+	m, provider, a, b := queuedPlanModel(t, true)
+	m, first := keyUpdate(m, "P")
+	checkedA := commandResult[prActionResult](t, first)
+	m = pressSpecial(m, tea.KeyDown)
+	m, second := keyUpdate(m, "P")
+	provider.getPR = b
+	checkedB := commandResult[prActionResult](t, second)
+	m = deliver(m, checkedB)
+	m = deliver(m, checkedA)
+	assertAtlantisPrompt(t, m)
+	if !strings.Contains(atlantisDialogText(m), "on #9764?") {
+		t.Fatal("a later result replaced the active prompt")
+	}
+	m, _ = keyUpdate(m, "esc")
+	assertAtlantisPrompt(t, m)
+	if !strings.Contains(atlantisDialogText(m), "on #9765?") {
+		t.Fatalf("confirmation for #%d did not open after cancelling #%d", a.Number, b.Number)
+	}
+}
+
+func TestClosedPRConfirmationCannotConfirmTheNextPR(t *testing.T) {
+	m, provider, a, b := queuedPlanModel(t, true)
+	m, first := keyUpdate(m, "P")
+	checkedA := commandResult[prActionResult](t, first)
+	m = pressSpecial(m, tea.KeyDown)
+	m, second := keyUpdate(m, "P")
+	provider.getPR = b
+	m = deliver(m, commandResult[prActionResult](t, second))
+	m = deliver(m, checkedA)
+	m = deliver(m, commandResult[closePRMsg](t, closePRCmd(m.app, b, "", 0, 0)))
+
+	assertAtlantisPrompt(t, m)
+	if !strings.Contains(atlantisDialogText(m), "on #9765?") {
+		t.Fatalf("confirmation for #%d did not replace the closed PR's prompt", a.Number)
+	}
+	if next, cmd := keyUpdate(m, "y"); cmd != nil || next.pendingPRAction() == nil {
+		t.Fatal("late input for the closed PR was accepted for the next prompt")
 	}
 }
 
@@ -131,8 +172,7 @@ func TestPRActionConsentRequiresFreshOpenHead(t *testing.T) {
 			provider.evidenceErr = errors.New("rate limit")
 			m, check := keyUpdate(m, "P")
 			m = deliver(m, commandResult[prActionResult](t, check))
-			m, _ = runConfirmAction(m)
-			assertMode(t, m, ModeConfirmAtlantis)
+			assertAtlantisPrompt(t, m)
 			if !strings.Contains(atlantisDialogText(m), "rate limit") {
 				t.Fatalf("missing evidence error: %q", atlantisDialogText(m))
 			}
@@ -167,9 +207,8 @@ func TestPRActionConsentRequiresFreshOpenHead(t *testing.T) {
 				}
 				return
 			}
-			m, _ = runConfirmAction(m)
 			if change == "head" || change == "new pending reason" {
-				assertMode(t, m, ModeConfirmAtlantis)
+				assertAtlantisPrompt(t, m)
 				want := "still running"
 				if change == "head" {
 					want = "new"
@@ -177,7 +216,7 @@ func TestPRActionConsentRequiresFreshOpenHead(t *testing.T) {
 				if !strings.Contains(atlantisDialogText(m), want) {
 					t.Fatalf("fresh conflict not shown: %q", atlantisDialogText(m))
 				}
-			} else if m.mode == ModeConfirmAtlantis {
+			} else if m.pendingPRAction() != nil {
 				t.Fatalf("unknown target can be overridden: %s", change)
 			}
 		})
@@ -243,8 +282,7 @@ func TestPRActionRepeatedEvidenceErrorStillShowsNewUnlock(t *testing.T) {
 	provider.evidenceErr = errors.New("parse gh conversation comments: missing or invalid native provenance")
 	m, verify := keyUpdate(m, "enter")
 	m = deliver(m, commandResult[prActionResult](t, verify))
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	provider.getPR.Comments = []model.PRComment{{
 		Author: "atlantis[bot]", Body: "All Atlantis locks for this PR have been unlocked and plans discarded", CreatedAt: time.Now(),
 	}}
@@ -253,7 +291,6 @@ func TestPRActionRepeatedEvidenceErrorStillShowsNewUnlock(t *testing.T) {
 	if post != nil || m.prActionPills(pr)[0].label != "confirm apply" {
 		t.Fatal("same evidence error masked the new unlock")
 	}
-	m, _ = runConfirmAction(m)
 	if text := atlantisDialogText(m); !strings.Contains(text, "discarded by an unlock") {
 		t.Fatalf("new confirmation didn't disclose the unlock: %q", text)
 	}
@@ -269,17 +306,16 @@ func TestPRActionConfirmationKeepsWarningsVisibleWithLongComment(t *testing.T) {
 	m = deliver(m, tea.PasteMsg{Content: body})
 	m, check := keyUpdate(m, "enter")
 	m = deliver(m, commandResult[prActionResult](t, check))
-	m, _ = runConfirmAction(m)
 	for _, text := range []string{"atlantis apply on #9765?", head, "no Atlantis plan", "pgdown"} {
 		if !strings.Contains(stripANSI(m.View().Content), text) {
 			t.Errorf("%q not visible in the prompt", text)
 		}
 	}
-	if blocked, cmd := keyUpdate(m, "y"); cmd != nil || blocked.mode != ModeConfirmAtlantis {
+	if blocked, cmd := keyUpdate(m, "y"); cmd != nil || blocked.pendingPRAction() == nil {
 		t.Fatal("confirmation bypassed the remaining comment pages")
 	}
 	m = deliver(m, tea.WindowSizeMsg{Width: 50, Height: 7})
-	if blocked, cmd := keyUpdate(m, "enter"); cmd != nil || blocked.mode != ModeConfirmAtlantis {
+	if blocked, cmd := keyUpdate(m, "enter"); cmd != nil || blocked.pendingPRAction() == nil {
 		t.Fatal("confirmation proceeded with no space to show the warnings")
 	}
 	m = deliver(m, tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -330,7 +366,7 @@ func TestPRActionCancelAndUnlockKeepConfiguredConfirmation(t *testing.T) {
 			if m.mode != ModeInbox || m.prActionPills(pr)[0].label != "confirm "+name {
 				t.Fatalf("%s did not park for ordinary confirmation", name)
 			}
-			m, _ = runConfirmAction(m)
+			assertAtlantisPrompt(t, m)
 			if text := atlantisDialogText(m); !strings.Contains(text, " confirm ") || strings.Contains(text, "send anyway") {
 				t.Fatalf("ordinary confirmation = %q", text)
 			}

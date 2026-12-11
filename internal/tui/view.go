@@ -33,6 +33,12 @@ func (m Model) View() tea.View {
 }
 
 func (m Model) viewContent() string {
+	if m.prConfirmation.token != 0 {
+		if m.width > 0 {
+			return m.layoutView()
+		}
+		return m.atlantisGuardPanel() + "\n"
+	}
 	switch m.mode {
 	case ModeDetail:
 		return m.detailView()
@@ -46,7 +52,7 @@ func (m Model) viewContent() string {
 		return m.helpView()
 	case ModeSettings:
 		return m.settingsView()
-	case ModeCommand, ModeConfirmCommand, ModeConfirmAtlantis:
+	case ModeCommand, ModeConfirmCommand:
 		return m.commandView()
 	case ModeColorscheme:
 		return m.layoutView()
@@ -62,10 +68,16 @@ func (m Model) inboxView() string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "zappr inbox %s", m.repo)
-	if status := m.inboxRefreshLabel(timeNow()); status != "" {
-		fmt.Fprintf(&b, " · %s", status)
+	if m.inboxRefreshing {
+		b.WriteString(" ↻")
+	}
+	if age := m.inboxRefreshAge(timeNow()); age != "" {
+		fmt.Fprintf(&b, " %s", age)
 	}
 	b.WriteString("\n\n")
+	if failure := m.inboxRefreshFailure(); failure != "" {
+		fmt.Fprintln(&b, failure)
+	}
 	if m.error != "" {
 		fmt.Fprintf(&b, "error: %s\n", m.error)
 	}
@@ -306,6 +318,8 @@ func (m Model) layoutView() string {
 	// the command palette), rather than rendering over an empty black backdrop.
 	var modal string
 	switch {
+	case m.prConfirmation.token != 0:
+		modal = m.atlantisGuardStyle().Render(m.atlantisGuardPanel())
 	case m.mode == ModeConfirmApprove:
 		modal = m.renderModalBox(m.approvePanel())
 	case m.mode == ModeComment:
@@ -318,8 +332,6 @@ func (m Model) layoutView() string {
 		modal = m.renderModalBox(m.colorschemePanel())
 	case m.mode == ModeCommand || m.mode == ModeConfirmCommand:
 		modal = m.renderCommandModal()
-	case m.mode == ModeConfirmAtlantis:
-		modal = m.atlantisGuardStyle().Render(m.atlantisGuardPanel())
 	}
 	if modal != "" {
 		body = m.overlayModal(body, modal, m.width, bodyHeight, m.selectedInboxPreserveRanges(bodyHeight))
@@ -603,9 +615,10 @@ func fitScreen(content string, width int, height int) string {
 	return strings.Join(lines, "\n")
 }
 
-// headerView shows app-wide feedback; Inbox and PR work have their own labels.
+// headerView shows app-wide feedback, including Inbox refresh failures.
 func (m Model) headerView() string {
-	parts := []string{m.theme.Styles.Title.Render("zappr ⚡"), readerInput(m.repo)}
+	title := m.theme.Styles.Title.Render("zappr ⚡")
+	parts := []string{readerInput(m.repo)}
 	// Status indicator: shown inline in header so it never overlaps pane borders.
 	if m.statusActive {
 		if m.statusErr {
@@ -618,7 +631,16 @@ func (m Model) headerView() string {
 	} else if m.message != "" {
 		parts = append(parts, m.theme.Styles.Muted.Render(readerInput(m.message)))
 	}
-	left := strings.Join(parts, " ")
+	feedback := strings.Join(parts, " ")
+	if failure := m.inboxRefreshFailure(); failure != "" {
+		// Keep the notice visible on narrow screens and give its details
+		// only the space left by the repository and other status text.
+		minWidth := lipgloss.Width("✗ "+inboxRefreshFailed) + 1 // include room for an ellipsis
+		width := max(minWidth, m.width-lipgloss.Width(title)-lipgloss.Width(feedback)-4)
+		notice := ansi.Truncate("✗ "+failure, width, "…")
+		title += " " + m.theme.Styles.Error.Render(notice)
+	}
+	left := title + " " + feedback
 	right := m.footerShortcuts([]shortcut{{m.actionAlias("help"), "help"}, {m.actionAlias("quit"), "quit"}})
 	gap := max(1, m.width-lipgloss.Width(left)-lipgloss.Width(right)-2)
 	line := left + strings.Repeat(" ", gap) + right
@@ -771,30 +793,30 @@ func (m Model) inboxTitle() string {
 		selected = m.selected + 1
 	}
 	title := m.titledPane(fmt.Sprintf("Inbox (%d/%d)", selected, len(m.prs)), m.inboxScrollPct())
-	if status := m.inboxRefreshLabel(timeNow()); status != "" {
-		title += " · " + status
+	if m.inboxRefreshing {
+		title += " ↻"
 	}
 	return title
 }
 
-func (m Model) inboxRefreshLabel(now time.Time) string {
-	var parts []string
-	if m.inboxRefreshing {
-		parts = append(parts, "refreshing")
-	} else if m.inboxRefreshErr != nil {
-		parts = append(parts, "refresh failed")
+func (m Model) inboxRefreshAge(now time.Time) string {
+	if m.lastInboxRefresh.IsZero() {
+		return ""
 	}
-	if !m.lastInboxRefresh.IsZero() {
-		age := now.Sub(m.lastInboxRefresh)
-		if age < 0 {
-			age = 0
-		}
-		parts = append(parts, "updated "+shortDuration(age)+" ago")
+	age := now.Sub(m.lastInboxRefresh)
+	if age < 0 {
+		age = 0
 	}
-	if !m.inboxRefreshing && m.inboxRefreshErr != nil {
-		parts = append(parts, readerInput(m.inboxRefreshErr.Error()))
+	return shortDuration(age)
+}
+
+const inboxRefreshFailed = "Inbox refresh failed"
+
+func (m Model) inboxRefreshFailure() string {
+	if m.inboxRefreshing || m.inboxRefreshErr == nil {
+		return ""
 	}
-	return strings.Join(parts, " · ")
+	return inboxRefreshFailed + ": " + readerInput(m.inboxRefreshErr.Error())
 }
 
 func (m Model) summaryTitle() string {
@@ -946,7 +968,13 @@ func (m Model) pane(title string, content string, width int, height int, focus F
 	content = fitPaneContent(content, innerW, innerH)
 	// Lip Gloss v2 includes borders and padding in the requested dimensions.
 	box := style.Width(width).Height(height).Render(content)
-	return embedTitle(box, title, style, m.theme.NoColor)
+	rightTitle := ""
+	if focus == FocusInbox {
+		if age := m.inboxRefreshAge(timeNow()); age != "" {
+			rightTitle = fmt.Sprintf("%4s", age)
+		}
+	}
+	return embedTitle(box, title, rightTitle, style, m.theme.NoColor)
 }
 
 func fitPaneContent(content string, width int, height int) string {
@@ -963,12 +991,9 @@ func fitPaneContent(content string, width int, height int) string {
 	return strings.Join(lines, "\n")
 }
 
-// embedTitle overwrites the center of the first line of a rendered box with
-// the pane title, centered and surrounded by a single space on each side.
-// The title text is colored to match the border foreground. Corner glyphs are
-// preserved. Falls back to returning the box unchanged if there is not enough
-// room for the title.
-func embedTitle(box string, title string, style lipgloss.Style, noColor bool) string {
+// embedTitle puts the title in the top border and an optional label at its
+// right edge. Both use the border color, and the corner glyphs are preserved.
+func embedTitle(box string, title string, rightTitle string, style lipgloss.Style, noColor bool) string {
 	lines := strings.SplitN(box, "\n", 2)
 	if len(lines) == 0 {
 		return box
@@ -985,12 +1010,19 @@ func embedTitle(box string, title string, style lipgloss.Style, noColor bool) st
 	if lineWidth < 5 {
 		return box
 	}
-	if lipgloss.Width(title)+4 > lineWidth {
-		title = ansi.Truncate(title, lineWidth-4, "…")
+	available := lineWidth - 2 // exclude corner cols
+	rightSegment := ""
+	titleSpace := available
+	if rightTitle != "" {
+		rightWidth := lipgloss.Width(rightTitle) + 2
+		// Leave room for " title " and a border glyph between the labels.
+		if available >= rightWidth+4 {
+			rightSegment = " " + rightTitle + " "
+			titleSpace -= rightWidth + 1
+		}
 	}
-	needed := lipgloss.Width(title) + 2 // " title "
-	if lineWidth < needed+2 {
-		return box
+	if lipgloss.Width(title)+2 > titleSpace {
+		title = ansi.Truncate(title, titleSpace-2, "…")
 	}
 
 	// Build styled title segment " title ".
@@ -1001,10 +1033,8 @@ func embedTitle(box string, title string, style lipgloss.Style, noColor bool) st
 	segment := titleStyle.Render(" " + title + " ")
 	segWidth := lipgloss.Width(title) + 2 // visual width of the segment
 
-	// Position: center within the line, keeping 1 char margin for corners.
-	available := lineWidth - 2 // exclude corner cols
-	leftPad := (available - segWidth) / 2
-	rightPad := available - segWidth - leftPad
+	leftPad := min((available-segWidth)/2, titleSpace-segWidth)
+	rightPad := available - segWidth - leftPad - lipgloss.Width(rightSegment)
 
 	// Strip ANSI from topLine to slice by rune position (corners + filler).
 	plain := stripANSI(topLine)
@@ -1037,7 +1067,7 @@ func embedTitle(box string, title string, style lipgloss.Style, noColor bool) st
 	}
 
 	left := borderStyle.Render(cornerL + strings.Repeat(filler, leftPad))
-	right := borderStyle.Render(strings.Repeat(filler, rightPad) + cornerR)
+	right := borderStyle.Render(strings.Repeat(filler, rightPad) + rightSegment + cornerR)
 	newTop := left + segment + right
 
 	return newTop + rest
@@ -1564,9 +1594,6 @@ func (m Model) commandView() string {
 	if m.width > 0 {
 		return m.layoutView()
 	}
-	if m.mode == ModeConfirmAtlantis {
-		return m.atlantisGuardPanel() + "\n"
-	}
 	return fmt.Sprintf(":%s\n\n%s execute  %s cancel\n", m.commandInput, m.actionAlias("command-submit"), m.actionAlias("command-cancel"))
 }
 
@@ -1648,7 +1675,8 @@ func (m Model) atlantisConfirmation() (panel string, lastPage int, canConfirm bo
 	}
 	var b strings.Builder
 	name := "atlantis " + job.command.label()
-	fmt.Fprintf(&b, "%s on #%d?\nChecked head: %s", name, m.modalTarget.key.Number, readerInput(job.checkedHead))
+	key := m.prConfirmation.target.key
+	fmt.Fprintf(&b, "%s on #%d?\nRepository: %s\nChecked head: %s", name, key.Number, readerInput(key.Repo), readerInput(job.checkedHead))
 	for _, reason := range job.reasons {
 		b.WriteString("\n• " + truncateANSIWidth(readerInput(reason.text()), 120))
 	}
@@ -1661,7 +1689,11 @@ func (m Model) atlantisConfirmation() (panel string, lastPage int, canConfirm bo
 		label = "send anyway"
 	}
 	cancel := m.actionAlias("command-cancel-confirmation") + " cancel"
-	decision := m.actionAlias("command-confirm") + " " + label + "  " + cancel
+	confirm := m.actionAlias("command-confirm")
+	if m.prConfirmation.interrupted {
+		confirm = interruptedPRConfirmKey
+	}
+	decision := confirm + " " + label + "  " + cancel
 	facts := b.String()
 	if m.width <= 0 {
 		if body != "" {
@@ -1694,7 +1726,7 @@ func (m Model) atlantisConfirmation() (panel string, lastPage int, canConfirm bo
 	}
 	lines := strings.Split(body, "\n")
 	last := (len(lines) - 1) / pageSize
-	page := min(m.prConfirmationPage, last)
+	page := min(m.prConfirmation.page, last)
 	footer := readMore
 	if page == last {
 		footer = decision
@@ -1773,7 +1805,15 @@ func shortDuration(d time.Duration) string {
 	if d < time.Hour {
 		return fmt.Sprintf("%dm", int(d.Minutes()))
 	}
-	return fmt.Sprintf("%dh", int(d.Hours()))
+	const day = 24 * time.Hour
+	if d < day {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	const year = 365 * day
+	if d < year {
+		return fmt.Sprintf("%dd", int(d/day))
+	}
+	return fmt.Sprintf("%dy", int(d/year))
 }
 
 func timeNow() time.Time { return time.Now() }

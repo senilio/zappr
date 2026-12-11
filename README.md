@@ -145,10 +145,10 @@ Keyboard shortcuts are available via `?`.
 
 ### Inbox status
 
-The Inbox header shows `refreshing` for a full refresh (`R` or automatic
-polling) and the age of the last successful full refresh. A failed refresh
-shows an error without resetting that age. Refreshing one PR with `r` only
-updates that PR's row.
+The Inbox header shows `↻` during a full refresh (`R` or automatic polling).
+A compact counter at the right edge, such as `42s`, shows the age of the last
+successful full refresh. Refresh errors appear in the app header above the
+panes. Refreshing one PR with `r` only updates that PR's row.
 
 Each inbox item has two rows: its title, then `#number by author` with status
 pills aligned to the right. On the selected PR, the title is bold and the
@@ -266,7 +266,7 @@ actions:
 ```
 
 Configurable built-in IDs: `open-pr`, `copy-pr-url`, `refresh-pr`,
-`refresh-inbox`, `confirm-action`, `reload`, `toggle-diff`, `toggle-description`, `toggle-wrap`, `open-diff-pager`, `next-file`, `prev-file`,
+`refresh-inbox`, `reload`, `toggle-diff`, `toggle-description`, `toggle-wrap`, `open-diff-pager`, `next-file`, `prev-file`,
 `toggle-side-by-side`, `toggle-file-content`, `toggle-draft`, `toggle-automerge`, `close-pr`,
 `update-branch`, `request-changes`, and `merge-pr`. Generic action
 IDs include the default `approve`, `approve-now`, and `comment` entries.
@@ -399,10 +399,11 @@ enabled, it also checks the status before sending a `plan` or `apply`:
   for the latest commit. A missing plan is not held if apply already
   succeeded; the other reasons still are.
 
-If the row says `confirm plan` (or another command), select that PR and run
-`:confirm-action`. The dialog shows the checked head and any reasons to hold
-the comment, without interrupting work on other PRs. A guard warning uses
-`send anyway` in place of the normal confirmation.
+When an Atlantis action needs confirmation, a dialog opens automatically with
+the target PR, the checked head, and any reasons to hold the comment. A guard
+warning uses `send anyway` in place of the normal confirmation. If the dialog
+interrupts an editor or another prompt, use `ctrl+y` to confirm; your previous
+view and draft are preserved.
 
 After confirmation zappr checks again. A changed head or a new guard warning
 requires fresh confirmation. You can override unavailable Atlantis evidence,

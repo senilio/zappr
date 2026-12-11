@@ -23,16 +23,16 @@ func TestInboxRefreshStatusAndAge(t *testing.T) {
 	m, provider, a, b := queuedPlanModel(t, true)
 	m.width, m.height = 180, 30
 	m, cmd := keyUpdate(m, "R")
-	if header, title := stripANSI(m.headerView()), stripANSI(m.inboxTitle()); !strings.Contains(title, "refreshing") ||
-		strings.Contains(header, "loading") || strings.Contains(header, "refreshing") {
+	if header, title := stripANSI(m.headerView()), stripANSI(m.inboxTitle()); !strings.Contains(title, "↻") ||
+		strings.Contains(header, "loading") || strings.Contains(header, "↻") {
 		t.Fatalf("header = %q, Inbox = %q, want refreshing only in the Inbox", header, title)
 	}
 	m = deliver(m, commandResult[refreshMsg](t, cmd))
-	if m.lastInboxRefresh.IsZero() || strings.Contains(m.inboxTitle(), "refreshing") {
+	if m.lastInboxRefresh.IsZero() || strings.Contains(m.inboxTitle(), "↻") {
 		t.Fatalf("full success did not settle Inbox: %q at %v", m.inboxTitle(), m.lastInboxRefresh)
 	}
 	lastSuccess := m.lastInboxRefresh
-	if label := m.inboxRefreshLabel(lastSuccess.Add(42 * time.Second)); label != "updated 42s ago" {
+	if label := m.inboxRefreshAge(lastSuccess.Add(42 * time.Second)); label != "42s" {
 		t.Fatalf("Inbox age = %q", label)
 	}
 	m = deliver(m, commandResult[refreshPRMsg](t, refreshPRCmd(m.app, a)))
@@ -44,9 +44,11 @@ func TestInboxRefreshStatusAndAge(t *testing.T) {
 	if m.lastInboxRefresh != lastSuccess {
 		t.Fatalf("targeted work advanced full refresh age: %v -> %v", lastSuccess, m.lastInboxRefresh)
 	}
+	m, _ = keyUpdate(m, "esc") // Dismiss the automatic plan confirmation before refreshing again.
 
 	provider.listedPRs = []model.PullRequest{a}
-	m.app.Cache = inboxReadFailStore{m.app.Cache}
+	store := m.app.Cache
+	m.app.Cache = inboxReadFailStore{store}
 	m, cmd = keyUpdate(m, "R")
 	msg := commandResult[refreshMsg](t, cmd)
 	if msg.err == nil {
@@ -56,13 +58,40 @@ func TestInboxRefreshStatusAndAge(t *testing.T) {
 	if len(m.prs) != 1 || m.prs[0].Number != a.Number || m.lastInboxRefresh != lastSuccess {
 		t.Fatalf("failed refresh changed displayed rows or age: rows=%+v, last=%v", m.prs, m.lastInboxRefresh)
 	}
-	if title, header := stripANSI(m.inboxTitle()), stripANSI(m.headerView()); !strings.Contains(title, "refresh failed") ||
-		!strings.Contains(title, "cache read failed") || strings.Contains(header, "cache read failed") {
-		t.Fatalf("failed refresh: Inbox = %q, header = %q", title, header)
+	lines := strings.Split(stripANSI(m.View().Content), "\n")
+	if !strings.Contains(lines[0], "Inbox refresh failed: cache read failed") || strings.Contains(lines[1], "refresh failed") ||
+		strings.Contains(lines[1], "cache read failed") {
+		t.Fatalf("app header = %q, Inbox border = %q", lines[0], lines[1])
 	}
 	m.width = 0
-	if view := stripANSI(m.inboxView()); !strings.Contains(view, "cache read failed") || !strings.Contains(view, "updated ") {
-		t.Fatalf("plain Inbox lost the error or age: %q", view)
+	if view := stripANSI(m.inboxView()); !strings.Contains(view, "\nInbox refresh failed: cache read failed") {
+		t.Fatalf("plain Inbox lost the error notice: %q", view)
+	}
+	m.app.Cache = store
+	m, cmd = keyUpdate(m, "R")
+	m = deliver(m, commandResult[refreshMsg](t, cmd))
+	if view := stripANSI(m.inboxView()); m.inboxRefreshErr != nil || strings.Contains(view, "refresh failed") {
+		t.Fatalf("successful retry left the error notice: %q", view)
+	}
+}
+
+func TestInboxRefreshAgeStaysCompact(t *testing.T) {
+	m := Model{lastInboxRefresh: timeNow()}
+	for _, tt := range []struct {
+		elapsed time.Duration
+		want    string
+	}{
+		{-time.Second, "0s"},
+		{9 * time.Second, "9s"},
+		{time.Minute, "1m"},
+		{time.Hour, "1h"},
+		{24 * time.Hour, "1d"},
+		{364 * 24 * time.Hour, "364d"},
+		{2000 * 24 * time.Hour, "5y"},
+	} {
+		if got := m.inboxRefreshAge(m.lastInboxRefresh.Add(tt.elapsed)); got != tt.want {
+			t.Errorf("age at %v = %q, want %q", tt.elapsed, got, tt.want)
+		}
 	}
 }
 
@@ -83,8 +112,8 @@ func TestInboxRefreshIgnoresSupersededResult(t *testing.T) {
 		m, cmd = keyUpdate(m, "R")
 		current := commandResult[refreshMsg](t, cmd)
 		m = deliver(m, old)
-		if m.lastInboxRefresh != lastSuccess || len(m.prs) != 2 || !strings.Contains(m.inboxTitle(), "refreshing") ||
-			strings.Contains(m.inboxTitle(), "obsolete") || m.statusText != "fetching diff…" {
+		if m.lastInboxRefresh != lastSuccess || len(m.prs) != 2 || !strings.Contains(m.inboxTitle(), "↻") ||
+			strings.Contains(stripANSI(m.headerView()), "obsolete") || m.statusText != "fetching diff…" {
 			t.Fatalf("obsolete result affected Inbox or header: %q, %q", m.inboxTitle(), m.statusText)
 		}
 		for _, pr := range m.prs {
@@ -188,10 +217,14 @@ func TestInboxAgeDoesNotRebuildRowLayout(t *testing.T) {
 		m.inboxVP.SetYOffset(4)
 		m.lastInboxRefresh = timeNow().Add(-44 * time.Minute)
 		m.startStatus("fetching diff…")
+		inboxWidth, _, _ := m.paneInnerWidths()
+		inboxWidth += paneHFrame
+		corner := m.paneStyle(FocusInbox).GetBorderStyle().TopRight
 		view := stripANSI(m.View().Content)
 		lines := strings.Split(view, "\n")
-		title, header := lines[1], lines[0]
-		if !strings.Contains(title, "updated 44m ago") || strings.Contains(header, "updated") || !strings.Contains(header, "fetching diff…") ||
+		title, header := ansi.Truncate(lines[1], inboxWidth, ""), lines[0]
+		if !strings.HasSuffix(title, "44m "+corner) || !strings.Contains(title, "Inbox (6/25)") ||
+			strings.Contains(header, "44m") || !strings.Contains(header, "fetching diff…") ||
 			strings.ContainsFunc(header, func(r rune) bool { return r >= '\u2800' && r <= '\u28ff' }) {
 			t.Fatalf("width %d: unexpected Inbox/header: %q / %q", width, title, header)
 		}
@@ -203,9 +236,33 @@ func TestInboxAgeDoesNotRebuildRowLayout(t *testing.T) {
 		before, y := m.inboxVPLayout, m.inboxVP.YOffset()
 		m.lastInboxRefresh = m.lastInboxRefresh.Add(-2 * time.Minute)
 		m = deliver(m, uiTickMsg{})
-		if !strings.Contains(m.inboxTitle(), "updated 46m ago") || m.inboxVPLayout != before || m.selected != 5 || m.inboxVP.YOffset() != y {
-			t.Fatalf("width %d: tick failed to update only the title: %q", width, m.inboxTitle())
+		title = ansi.Truncate(strings.Split(stripANSI(m.View().Content), "\n")[1], inboxWidth, "")
+		if !strings.HasSuffix(title, "46m "+corner) || m.inboxVPLayout != before || m.selected != 5 || m.inboxVP.YOffset() != y {
+			t.Fatalf("width %d: tick failed to update only the counter: %q", width, title)
 		}
+	}
+}
+
+func TestInboxRefreshErrorRemainsVisibleAtCompactWidth(t *testing.T) {
+	m := scrollModel(t, 3)
+	m.width, m.height = 36, 20
+	m.repo = "long-organization/long-repository"
+	m.lastInboxRefresh = timeNow().Add(-time.Hour)
+	m.inboxRefreshErr = errors.New("offline\n" + strings.Repeat("extra detail ", 20))
+	m.resizeViewports()
+	corner := m.paneStyle(FocusInbox).GetBorderStyle().TopRight
+	lines := strings.Split(stripANSI(m.View().Content), "\n")
+	if !strings.Contains(lines[0], "Inbox refresh failed") || !strings.HasSuffix(lines[1], "1h "+corner) ||
+		strings.Contains(lines[1], "offline") || strings.Contains(lines[1], "failed") || ansi.StringWidth(lines[1]) != m.width {
+		t.Fatalf("compact app header = %q, Inbox border = %q", lines[0], lines[1])
+	}
+
+	m.width = 120
+	m.startStatus("fetching diff…")
+	header := stripANSI(m.headerView())
+	if !strings.Contains(header, "Inbox refresh failed: offline") || !strings.Contains(header, m.repo) ||
+		!strings.Contains(header, "fetching diff…") {
+		t.Fatalf("long failure crowded out other app status: %q", header)
 	}
 }
 

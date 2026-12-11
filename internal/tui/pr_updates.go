@@ -96,7 +96,7 @@ func (m Model) visiblePR(intent prIntent) (model.PullRequest, bool) {
 
 func (m Model) actionPR() (model.PullRequest, bool) {
 	switch m.mode {
-	case ModeCommand, ModeComment, ModeConfirmApprove, ModeConfirmCommand, ModeConfirmAtlantis:
+	case ModeCommand, ModeComment, ModeConfirmApprove, ModeConfirmCommand:
 		return m.visiblePR(m.modalTarget)
 	default:
 		return m.current()
@@ -106,8 +106,6 @@ func (m Model) actionPR() (model.PullRequest, bool) {
 func (m *Model) cancelPRModal() {
 	m.mode = m.prevMode
 	m.modalTarget = prIntent{}
-	m.prConfirmationToken = 0
-	m.prConfirmationPage = 0
 	m.pendingAction, m.pendingPR = tuiAction{}, model.PullRequest{}
 	m.commandInput, m.comment = "", ""
 }
@@ -145,10 +143,6 @@ func (m *Model) consumeInvalidatedPRInput(key string) bool {
 
 func (m *Model) reconcilePRModal() {
 	switch m.mode {
-	case ModeConfirmAtlantis:
-		if _, ok := m.actionPR(); !ok || m.pendingPRAction() == nil {
-			m.invalidatePRModal()
-		}
 	case ModeComment, ModeConfirmApprove, ModeConfirmCommand:
 		if _, ok := m.actionPR(); !ok {
 			m.invalidatePRModal()

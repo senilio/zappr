@@ -166,7 +166,6 @@ func DefaultActions() map[string]ActionConfig {
 		"copy-pr-url":         {Keys: []string{"C"}},
 		"refresh-pr":          {Keys: []string{"r"}},
 		"refresh-inbox":       {Keys: []string{"R"}},
-		"confirm-action":      {Commands: []string{"confirm-action"}},
 		"reload":              {Commands: []string{"reload"}},
 		"toggle-diff":         {Keys: []string{"v"}},
 		"toggle-description":  {Keys: []string{"d"}},
@@ -319,9 +318,9 @@ func Parse(data []byte) (Config, error) {
 	cfg.Atlantis = file.Atlantis
 	cfg.AuthorAliases = file.AuthorAliases
 	for id, override := range file.Actions {
-		// Older generated configs included these reader bindings. Do not let
+		// Older generated configs included these bindings. Do not let
 		// them occupy keys or prevent startup after removing the functions.
-		if isRemovedReaderAction(id) && override.Operation == nil {
+		if isRetiredBinding(id) && override.Operation == nil {
 			continue
 		}
 		if !actionIDPattern.MatchString(id) {
@@ -467,9 +466,9 @@ func isRemovedAction(id string) bool {
 	return false
 }
 
-func isRemovedReaderAction(id string) bool {
+func isRetiredBinding(id string) bool {
 	switch id {
-	case "reader-search", "reader-next-match", "reader-previous-match", "reader-source", "reader-return", "show-full-title",
+	case "confirm-action", "reader-search", "reader-next-match", "reader-previous-match", "reader-source", "reader-return", "show-full-title",
 		"comments-filter-author", "comments-clear-filters", "plan-next-resource", "plan-previous-resource",
 		"plan-next-project", "plan-previous-project", "plan-toggle-project", "plan-toggle-value", "plan-expand-values",
 		"plan-summary", "plan-next-report", "plan-previous-report":

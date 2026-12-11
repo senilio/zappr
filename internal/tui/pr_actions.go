@@ -50,6 +50,13 @@ type prActionResult struct {
 	err    error
 }
 
+type prActionConfirmation struct {
+	target      prIntent
+	token       uint64
+	page        int
+	interrupted bool
+}
+
 func (m *Model) enqueueAtlantisComment(pr model.PullRequest, command atlantisCommand, body string, confirm bool) tea.Cmd {
 	return m.enqueuePRAction(pr, queuedPRAction{
 		command: command, body: body, guarded: command.guarded() && m.atlantisEnabled(), confirm: confirm,
@@ -240,70 +247,92 @@ func (m *Model) expirePRActionNotices(now time.Time) {
 	}
 }
 
-func (m *Model) openPRActionConfirmation() tea.Cmd {
-	pr, ok := m.actionPR()
-	if m.mode == ModeCommand {
-		m.cancelPRModal()
+func (m *Model) reconcilePRActionConfirmation() {
+	if m.prConfirmation.token != 0 {
+		if _, visible := m.visiblePR(m.prConfirmation.target); visible && m.pendingPRAction() != nil {
+			return
+		}
+		m.prConfirmation = prActionConfirmation{}
+		if m.invalidatedPRModal == ModeInbox {
+			m.invalidatedPRModal = ModeConfirmAtlantis
+		}
+		m.message = "action cancelled: original PR is no longer available"
 	}
-	if !ok {
-		return nil
+	// Pick the earliest dispatched check among ready jobs without replacing an
+	// unanswered prompt. Look beyond the current selection.
+	for key, q := range m.prActions {
+		if len(q.jobs) == 0 {
+			continue
+		}
+		job := &q.jobs[0]
+		if job.phase != prActionConfirming || (m.prConfirmation.token != 0 && job.token >= m.prConfirmation.token) {
+			continue
+		}
+		intent := prIntent{key: key, closedRevision: job.closedRevision}
+		if _, visible := m.visiblePR(intent); visible {
+			m.prConfirmation = prActionConfirmation{target: intent, token: job.token}
+		}
 	}
-	q := m.prActions[keyForPR(pr)]
-	if q == nil || len(q.jobs) == 0 || q.jobs[0].phase != prActionConfirming {
-		return nil
+	if m.prConfirmation.token != 0 {
+		switch m.mode {
+		case ModeInbox, ModeDetail, ModeDiff:
+			m.prConfirmation.interrupted = m.invalidatedPRModal != ModeInbox
+		default:
+			m.prConfirmation.interrupted = true
+		}
 	}
-	m.cancelPlanOpen()
-	m.prevMode, m.mode = m.mode, ModeConfirmAtlantis
-	m.modalTarget = m.intentForPR(pr)
-	m.prConfirmationToken = q.jobs[0].token
-	return nil
 }
 
 func (m Model) pendingPRAction() *queuedPRAction {
-	q := m.prActions[m.modalTarget.key]
+	q := m.prActions[m.prConfirmation.target.key]
 	if q != nil && len(q.jobs) != 0 {
 		job := &q.jobs[0]
-		if job.phase == prActionConfirming && job.token == m.prConfirmationToken {
+		if job.phase == prActionConfirming && job.token == m.prConfirmation.token {
 			return job
 		}
 	}
 	return nil
 }
 
+// Ordinary typing and submit keys can already be in flight when an overlay
+// interrupts an editor or another dialog.
+const interruptedPRConfirmKey = "ctrl+y"
+
 func (m Model) handleConfirmAtlantisKey(key string) (tea.Model, tea.Cmd) {
 	if key == "pgup" || key == "pgdown" {
 		_, last, _ := m.atlantisConfirmation()
 		if key == "pgup" {
-			m.prConfirmationPage = max(0, m.prConfirmationPage-1)
+			m.prConfirmation.page = max(0, m.prConfirmation.page-1)
 		} else {
-			m.prConfirmationPage = min(last, m.prConfirmationPage+1)
+			m.prConfirmation.page = min(last, m.prConfirmation.page+1)
 		}
 		return m, nil
 	}
-	action, ok := m.actions.actionForKey(actionContextCommandConfirmation, key)
-	if !ok {
+	action, _ := m.actions.actionForKey(actionContextCommandConfirmation, key)
+	confirm := action.ID == "command-confirm"
+	if m.prConfirmation.interrupted {
+		confirm = key == interruptedPRConfirmKey
+	}
+	if !confirm && action.ID != "command-cancel-confirmation" {
 		return m, nil
 	}
-	intent, job := m.modalTarget, m.pendingPRAction()
+	intent, job := m.prConfirmation.target, m.pendingPRAction()
 	_, visible := m.visiblePR(intent)
-	if visible && job != nil && action.ID == "command-confirm" {
+	if visible && job != nil && confirm {
 		if _, _, allowed := m.atlantisConfirmation(); !allowed {
 			return m, nil
 		}
 	}
-	m.cancelPRModal()
+	m.prConfirmation = prActionConfirmation{}
 	if !visible || job == nil {
 		return m, nil
 	}
-	switch action.ID {
-	case "command-cancel-confirmation":
-		cmd := m.finishPRAction(intent.key, rowPill{})
-		return m, cmd
-	case "command-confirm":
+	if confirm {
 		cmd := m.dispatchPRAction(intent.key, job, prActionRechecking, app.PRVerification{})
 		return m, cmd
 	}
-	return m, nil
+	cmd := m.finishPRAction(intent.key, rowPill{})
+	return m, cmd
 }
 
 func (m Model) prActionPills(pr model.PullRequest) [2]rowPill {

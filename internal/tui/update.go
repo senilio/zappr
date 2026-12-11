@@ -27,6 +27,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	oldRaw := m.sideLayoutRaw()
 	next, cmd := m.update(msg)
 	n := next.(Model)
+	n.reconcilePRActionConfirmation()
 	n.leaveDescriptionOnNavigation(m, msg)
 	// Keep stored content current for scrolling and the pre-Update mouse filter.
 	if n.focus != m.focus || n.mode != m.mode {
@@ -50,6 +51,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.prConfirmation.token != 0 {
+		switch msg.(type) {
+		case tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg:
+			return m, nil
+		}
+	}
 	switch msg := msg.(type) {
 	case tea.BackgroundColorMsg:
 		m.theme = m.theme.WithBackground(msg.IsDark())
@@ -196,7 +203,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		diffAnchor, summaryAnchor := m.diffAnchor(), m.summaryAnchor()
 		inboxAnchor := m.inboxAnchor()
 		if m.width != msg.Width || m.height != msg.Height {
-			m.prConfirmationPage = 0 // Reflow can change which lines were shown.
+			m.prConfirmation.page = 0 // Reflow can change which lines were shown.
 		}
 		m.width = msg.Width
 		m.height = msg.Height
@@ -313,10 +320,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.MouseClickMsg:
-		if m.mode == ModeConfirmAtlantis {
-			// Clicks must not dismiss the guard dialog; it is answered by key only.
-			return m, nil
-		}
 		if msg.Button == tea.MouseLeft {
 			return m.handleMouseClick(msg)
 		}
@@ -459,6 +462,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key == "space" {
 		key = " "
 	}
+	if m.prConfirmation.token != 0 {
+		return m.handleConfirmAtlantisKey(key)
+	}
 	if m.consumeInvalidatedPRInput(key) {
 		return m, nil
 	}
@@ -472,8 +478,6 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleCommandKey(key)
 	case ModeConfirmCommand:
 		return m.handleConfirmCommandKey(key)
-	case ModeConfirmAtlantis:
-		return m.handleConfirmAtlantisKey(key)
 	case ModeColorscheme:
 		return m.handleColorschemeKey(key)
 	case ModeHelp:
@@ -504,10 +508,6 @@ func (m Model) triggerAction(action tuiAction) (tea.Model, tea.Cmd) {
 			}
 			return m, m.finishStatus("no PR selected", true)
 		}
-	}
-	if action.ID == "confirm-action" {
-		cmd := m.openPRActionConfirmation()
-		return m, cmd
 	}
 	if action.Operation == "comment" && action.Comment != "" {
 		if command := classifyAtlantisComment(action.Comment); command != atlantisCommandNone {

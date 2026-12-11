@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- Atlantis confirmation dialogs open automatically when a check requires consent, replacing `:confirm-action`.
+- The Inbox header has a compact, right-aligned refresh age. Refresh failures appear in the app header.
+
 ## v0.5.0
 
 ### Added

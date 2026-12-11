@@ -2488,7 +2488,7 @@ func TestRefreshAllCommandRefreshesInbox(t *testing.T) {
 	if cmd == nil {
 		t.Fatal(":refresh-all should return refresh command")
 	}
-	if !m.inboxRefreshing || !strings.Contains(m.inboxTitle(), "refreshing") || m.statusActive {
+	if !m.inboxRefreshing || !strings.Contains(m.inboxTitle(), "↻") || m.statusActive {
 		t.Fatalf("refreshing should appear only in Inbox title: Inbox=%q header=%q", m.inboxTitle(), m.statusText)
 	}
 }
@@ -2692,8 +2692,7 @@ func TestAtlantisPlanBlockedWhileRunningFreeText(t *testing.T) {
 	}
 	m = runAtlantis(t, m, cmd)
 	assertMode(t, m, ModeDetail)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	if !strings.Contains(atlantisDialogText(m), "running") {
 		t.Fatalf("dialog = %q, want 'running'", atlantisDialogText(m))
 	}
@@ -2714,8 +2713,7 @@ func TestAtlantisSendAnywayPosts(t *testing.T) {
 	m = typeComment(m, "atlantis plan")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = runAtlantis(t, next.(Model), cmd)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	m, recheck := keyUpdate(m, "y")
 	runAtlantis(t, m, recheck)
 	assertCommentBody(t, provider, "atlantis plan")
@@ -2731,8 +2729,7 @@ func TestAtlantisApplyBlockedPresetConfirm(t *testing.T) {
 	m = openCommandAndType(m, "aa")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = runAtlantis(t, next.(Model), cmd)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	if !strings.Contains(atlantisDialogText(m), "no Atlantis plan") {
 		t.Fatalf("dialog = %q, want 'no plan'", atlantisDialogText(m))
 	}
@@ -2758,8 +2755,7 @@ func TestAtlantisApplyAllowedFallsThroughToConfirmation(t *testing.T) {
 	m = openCommandAndType(m, "aa")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = runAtlantis(t, next.(Model), cmd)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	if dialog := atlantisDialogText(m); !strings.Contains(dialog, " confirm ") || strings.Contains(dialog, "send anyway") {
 		t.Fatalf("ordinary confirmation choices: %q", dialog)
 	}
@@ -2779,8 +2775,7 @@ func TestAtlantisPlanImmediatePresetGuarded(t *testing.T) {
 		Checks: []model.Check{{Context: "atlantis/plan", State: "PENDING"}}}
 	next, cmd := m.Update(tea.KeyPressMsg{Text: "P"})
 	m = runAtlantis(t, next.(Model), cmd)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	if len(provider.comments) != 0 {
 		t.Fatalf("comments = %#v, want none while blocked", provider.comments)
 	}
@@ -2806,8 +2801,7 @@ func TestAtlantisTargetErrorCannotBeOverridden(t *testing.T) {
 	if !strings.Contains(m.prActionPills(pr)[0].label, "network unavailable") {
 		t.Fatalf("missing check failure: %v", m.prActionPills(pr))
 	}
-	m, _ = runConfirmAction(m)
-	if m.mode == ModeConfirmAtlantis || len(provider.comments) != 0 {
+	if m.pendingPRAction() != nil || len(provider.comments) != 0 {
 		t.Fatal("unverified target allowed a send-anyway prompt")
 	}
 }
@@ -2834,8 +2828,7 @@ func TestAtlantisRecentPlanBlocksApply(t *testing.T) {
 	m = typeComment(m, "atlantis apply")
 	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = runAtlantis(t, next.(Model), cmd)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	if !strings.Contains(atlantisDialogText(m), "just requested") {
 		t.Fatalf("dialog = %q, want 'just requested'", atlantisDialogText(m))
 	}
@@ -2882,8 +2875,7 @@ func TestAtlantisPresetConfirmRecordsRecentPlan(t *testing.T) {
 	m = openCommandAndType(m, "ap")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = runAtlantis(t, next.(Model), cmd)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	m, recheck := keyUpdate(m, "y")
 	m = runAtlantis(t, m, recheck)
 	assertCommentBody(t, provider, "atlantis plan")
@@ -2907,7 +2899,7 @@ func TestAtlantisPRClosedDuringCheck(t *testing.T) {
 	}
 }
 
-func TestAtlantisCheckParksWithoutInterruptingApproval(t *testing.T) {
+func TestAtlantisConfirmationPreservesAnOpenApproval(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		checks []model.Check
@@ -2931,12 +2923,21 @@ func TestAtlantisCheckParksWithoutInterruptingApproval(t *testing.T) {
 			pending := m.pendingAction
 
 			m = runAtlantis(t, m, cmd)
+			assertAtlantisPrompt(t, m)
+			m, ignored := keyUpdate(m, "y")
+			if ignored != nil || m.pendingPRAction() == nil {
+				t.Fatal("a response to the original approval was accepted for Atlantis")
+			}
+			m, recheck := keyUpdateResult(m, tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
+			if recheck == nil {
+				t.Fatal("ctrl+y did not start a recheck")
+			}
 			assertMode(t, m, ModeConfirmApprove)
 			if !reflect.DeepEqual(m.pendingAction, pending) {
 				t.Fatalf("pendingAction = %#v, want %#v", m.pendingAction, pending)
 			}
 			pr, _ := m.current()
-			if len(provider.comments) != 0 || m.prActionPills(pr)[0].label != "confirm apply" {
+			if len(provider.comments) != 0 || m.prActionPills(pr)[0].label == "confirm apply" {
 				t.Fatalf("comments=%#v pills=%#v", provider.comments, m.prActionPills(pr))
 			}
 		})
@@ -2953,8 +2954,7 @@ func TestAtlantisGuardDialogShowsChoices(t *testing.T) {
 	m = typeComment(m, "atlantis plan")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = runAtlantis(t, next.(Model), cmd)
-	m, _ = runConfirmAction(m)
-	assertMode(t, m, ModeConfirmAtlantis)
+	assertAtlantisPrompt(t, m)
 	view := stripANSI(m.View().Content)
 	for _, want := range []string{"atlantis plan on #1?", "send anyway", "cancel"} {
 		if !strings.Contains(view, want) {

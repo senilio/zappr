@@ -123,6 +123,16 @@ func TestLoadDefaultsWhenMissing(t *testing.T) {
 	}
 }
 
+func TestLegacyConfirmActionBindingIsIgnored(t *testing.T) {
+	cfg, err := Parse([]byte("actions:\n  confirm-action:\n    commands: [confirm-action]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Actions["confirm-action"]; ok {
+		t.Fatal("retired confirm-action binding is still active")
+	}
+}
+
 func TestLoadCreatesConfig(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
@@ -175,8 +185,6 @@ actions:
   comment:
     operation: comment
     keys: [c]
-  confirm-action:
-    commands: [confirm-action]
   copy-pr-url:
     keys: [C]
   merge-pr:
