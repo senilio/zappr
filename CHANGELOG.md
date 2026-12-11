@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.6.0
+
 ### Changed
 
 - Atlantis confirmation dialogs open automatically when a check requires consent, replacing `:confirm-action`.
