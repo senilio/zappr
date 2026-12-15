@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v0.7.0
+
+### Added
+
+- Configure `copy_url.files`, `copy_url.commits`, and `copy_url.comments` to copy the active item's link or open a chooser between the PR and item links. Diff follows the active tab's setting.
+
+### Changed
+
+- `C` now copies the base PR URL by default and always copies it from Inbox.
+
 ## v0.6.0
 
 ### Changed
