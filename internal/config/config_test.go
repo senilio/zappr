@@ -171,6 +171,10 @@ wrap:
   inbox: false
   summary: false
   diff: false
+copy_url:
+  files: pr
+  commits: pr
+  comments: pr
 actions:
   approve:
     operation: approve

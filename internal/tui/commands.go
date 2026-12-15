@@ -60,7 +60,7 @@ var actionDescriptors = []tuiAction{
 	{"go-top", "go to top", actionContextNormal, nil, nil, false, confirmationNone, "go-top", ""},
 	{"go-bottom", "go to bottom", actionContextNormal, nil, nil, false, confirmationNone, "go-bottom", ""},
 	{"open-pr", "open pull request", actionContextNormal, nil, nil, true, confirmationNone, "open-pr", ""},
-	{"copy-pr-url", "copy focused item URL", actionContextNormal, nil, nil, true, confirmationNone, "copy-pr-url", ""},
+	{"copy-pr-url", "copy URL", actionContextNormal, nil, nil, true, confirmationNone, "copy-pr-url", ""},
 	{"settings", "open settings", actionContextNormal, nil, nil, false, confirmationNone, "settings", ""},
 	{"move-down", "move down", actionContextNormal, nil, nil, false, confirmationNone, "move-down", ""},
 	{"move-up", "move up", actionContextNormal, nil, nil, false, confirmationNone, "move-up", ""},

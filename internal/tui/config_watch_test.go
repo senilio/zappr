@@ -37,12 +37,15 @@ func TestConfigWatchChangesAndUnchanged(t *testing.T) {
 	if msg := watchCheck(t, &m); msg.result != nil {
 		t.Fatal("unchanged file reloaded")
 	}
-	writeWatchedConfig(t, "theme: nord\nactions:\n  reload:\n    keys: [ctrl+r]\n")
+	writeWatchedConfig(t, "theme: nord\ncopy_url:\n  files: ask\nactions:\n  reload:\n    keys: [ctrl+r]\n")
 	if msg := watchCheck(t, &m); msg.result == nil || msg.result.err != nil {
 		t.Fatalf("missing reload: %#v", msg)
 	}
 	if m.cfg.Theme != "nord" {
 		t.Fatal("theme not applied")
+	}
+	if m.cfg.CopyURL.Files != config.CopyURLAsk {
+		t.Fatal("copy URL preference not applied")
 	}
 	if _, ok := m.actions.actionForKey(actionContextNormal, "ctrl+r"); !ok {
 		t.Fatal("binding not applied")
@@ -108,7 +111,7 @@ func TestConfigWatchSameMetadataAndAtomicReplacement(t *testing.T) {
 }
 
 func TestConfigWatchFailuresAndRecovery(t *testing.T) {
-	for _, content := range []string{"theme: [", "actions:\n  quit:\n    keys: []\n", "refresh:\n  interval: -1s\n", "missing", "directory"} {
+	for _, content := range []string{"theme: [", "actions:\n  quit:\n    keys: []\n", "refresh:\n  interval: -1s\n", "copy_url:\n  files: comment\n", "missing", "directory"} {
 		t.Run(content, func(t *testing.T) {
 			m := reloadFixture(t)
 			before := m.cfg

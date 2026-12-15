@@ -27,7 +27,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	oldRaw := m.sideLayoutRaw()
 	next, cmd := m.update(msg)
 	n := next.(Model)
-	n.reconcilePRActionConfirmation()
+	n.reconcilePRActionConfirmation(m.copyPrompt.itemURL != "")
 	n.leaveDescriptionOnNavigation(m, msg)
 	// Keep stored content current for scrolling and the pre-Update mouse filter.
 	if n.focus != m.focus || n.mode != m.mode {
@@ -51,7 +51,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m.prConfirmation.token != 0 {
+	if m.prConfirmation.token != 0 || m.copyPrompt.itemURL != "" {
 		switch msg.(type) {
 		case tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg:
 			return m, nil
@@ -465,6 +465,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.prConfirmation.token != 0 {
 		return m.handleConfirmAtlantisKey(key)
 	}
+	if m.copyPrompt.itemURL != "" {
+		return m.handleCopyURLKey(key)
+	}
 	if m.consumeInvalidatedPRInput(key) {
 		return m, nil
 	}
@@ -733,7 +736,9 @@ func (m Model) executeAction(action tuiAction) (tea.Model, tea.Cmd) {
 			return m, openPRURLCmd(prURL(pr))
 		}
 	case "copy-pr-url":
-		return m, copyPRURLCmd(m.contextualCopyURL())
+		url, prompt := m.copyURLChoice(pr)
+		m.copyPrompt = prompt
+		return m, copyPRURLCmd(url)
 	case "settings":
 		m.prevMode = m.mode
 		m.mode = ModeSettings

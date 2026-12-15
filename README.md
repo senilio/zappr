@@ -108,10 +108,9 @@ comment editor, `r` refreshes the selected PR, `R` refreshes the inbox, `v`
 toggles the diff pane (shown by default), `d` toggles the PR description in the large pane, `V` opens the full diff pager, `s` toggles side-by-side
 diff, `w` toggles wrapping in the focused pane, `x` expands file content,
 `n`/`p` and `[`/`]` move between files or
-commits, and `o` opens the PR. `C` copies the PR URL from Inbox, the selected
-item's link from Summary, or the visible file or Activity item's link from
-the large pane. Description, Plan, and items without a link fall back to the
-PR URL. The [Plan reader](#plan-reader)
+commits, and `o` opens the PR. `C` copies the PR URL by default. Configure
+[`copy_url`](#copying-urls) to copy an item link or ask in Files, Commits, or
+Activity. The [Plan reader](#plan-reader)
 uses the basic navigation keys. Command palette
 operations below are also configurable where listed.
 
@@ -246,6 +245,25 @@ unreadable, or missing configuration leaves the last working settings active
 and shows an error once per distinct failed change; valid edits recover
 automatically. Reload never recreates a missing file. Changes to `cache.path`
 require a restart; the current database stays open.
+
+### Copying URLs
+
+Set these preferences in `config.yaml`. Each omitted setting defaults to `pr`.
+
+```yaml
+copy_url:
+  files: pr      # pr | file | ask
+  commits: pr    # pr | commit | ask
+  comments: pr   # pr | comment | ask
+```
+
+In Summary and Diff, the active tab determines which setting applies.
+The item link targets the selected file, commit, or Activity entry. In a
+focused diff it targets the visible file, including within a commit diff.
+Inbox, Description, Plan, and views without a usable item link copy the PR URL.
+
+With `ask`, use `j`/`k` or the arrow keys to choose a link, `Enter` to copy,
+or `Esc` to cancel. The PR URL is selected when the chooser opens.
 
 ### TUI actions
 

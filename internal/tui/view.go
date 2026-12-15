@@ -39,6 +39,9 @@ func (m Model) viewContent() string {
 		}
 		return m.atlantisGuardPanel() + "\n"
 	}
+	if m.copyPrompt.itemURL != "" && m.width == 0 {
+		return m.copyURLPanel(false) + "\n"
+	}
 	switch m.mode {
 	case ModeDetail:
 		return m.detailView()
@@ -225,7 +228,7 @@ func (m Model) helpPanel() string {
 	)
 	actions := []shortcut{
 		{m.actionAlias("open-pr"), "open PR"},
-		{m.actionAlias("copy-pr-url"), "copy focused item URL"},
+		{m.actionAlias("copy-pr-url"), "copy URL"},
 		{m.actionAlias("refresh-pr"), "refresh PR"},
 		{m.actionAlias("refresh-inbox"), "refresh inbox"},
 		{m.actionAlias("approve"), "approve [?]"},
@@ -320,6 +323,8 @@ func (m Model) layoutView() string {
 	switch {
 	case m.prConfirmation.token != 0:
 		modal = m.atlantisGuardStyle().Render(m.atlantisGuardPanel())
+	case m.copyPrompt.itemURL != "":
+		modal = m.renderCopyURLModal()
 	case m.mode == ModeConfirmApprove:
 		modal = m.renderModalBox(m.approvePanel())
 	case m.mode == ModeComment:
@@ -1569,6 +1574,20 @@ func (m Model) renderModalBox(content string) string {
 	style := m.theme.Styles.Focused.Padding(1, 2)
 	style = style.Width(width + style.GetHorizontalBorderSize())
 	return style.Render(content)
+}
+
+func (m Model) renderCopyURLModal() string {
+	rows := m.height - chromeLines
+	modal := m.renderModalBox(m.copyURLPanel(false))
+	if lipgloss.Height(modal) <= rows {
+		return modal
+	}
+	compact := m.copyURLPanel(true)
+	modal = m.theme.Styles.Focused.Render(compact)
+	if lipgloss.Height(modal) <= rows {
+		return modal
+	}
+	return compact
 }
 
 func (m Model) approvePanel() string {

@@ -130,6 +130,7 @@ type Model struct {
 	planState         planReaderState
 	readerIntentToken uint64
 	commentState      commentViewState
+	copyPrompt        copyURLPrompt
 
 	commandInput       string // typed input after ":"
 	helpInput          string

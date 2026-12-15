@@ -247,7 +247,10 @@ func (m *Model) expirePRActionNotices(now time.Time) {
 	}
 }
 
-func (m *Model) reconcilePRActionConfirmation() {
+func (m *Model) reconcilePRActionConfirmation(copyPromptWasOpen bool) {
+	if m.copyPrompt.itemURL != "" {
+		return
+	}
 	if m.prConfirmation.token != 0 {
 		if _, visible := m.visiblePR(m.prConfirmation.target); visible && m.pendingPRAction() != nil {
 			return
@@ -276,7 +279,8 @@ func (m *Model) reconcilePRActionConfirmation() {
 	if m.prConfirmation.token != 0 {
 		switch m.mode {
 		case ModeInbox, ModeDetail, ModeDiff:
-			m.prConfirmation.interrupted = m.invalidatedPRModal != ModeInbox
+			// A repeated Enter from the chooser must not confirm Atlantis.
+			m.prConfirmation.interrupted = copyPromptWasOpen || m.invalidatedPRModal != ModeInbox
 		default:
 			m.prConfirmation.interrupted = true
 		}

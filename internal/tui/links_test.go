@@ -12,6 +12,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/senilio/zappr/internal/config"
 	"github.com/senilio/zappr/internal/model"
 )
 
@@ -26,24 +28,35 @@ func TestContextualCopyURL(t *testing.T) {
 	m.width, m.diffEnabled = 130, true
 	check := func(want string) {
 		t.Helper()
-		if got := m.contextualCopyURL(); got != want {
-			t.Fatalf("focus %v, tab %v: copied %q, want %q", m.focus, m.summaryMode, got, want)
+		pr, _ := m.current()
+		if got, prompt := m.copyURLChoice(pr); got != want || prompt.itemURL != "" {
+			t.Fatalf("focus %v, tab %v: copied %q with prompt %+v, want %q without a prompt", m.focus, m.summaryMode, got, prompt, want)
 		}
 	}
 	m.focus = FocusInbox
 	check(prURL)
 	m.focus, m.summaryMode = FocusSummary, SummaryModeFiles
+	check(prURL)
+	m.cfg.CopyURL.Files = config.CopyURLFile
 	check(fileURL)
+	m.focus = FocusInbox
+	check(prURL)
 	m.focus, m.descriptionActive = FocusDiff, true
 	check(prURL)
 	m.focus, m.summaryMode = FocusSummary, SummaryModeCommits
+	check(prURL)
+	m.cfg.CopyURL.Commits = config.CopyURLCommit
 	check(prURL + "/commits/full-oid")
 	m.descriptionActive, m.summaryMode = false, SummaryModeComments
+	check(prURL)
+	m.cfg.CopyURL.Comments = config.CopyURLComment
 	check(prURL + "#issuecomment-1")
 	m.focus = FocusDiff
 	check(prURL + "#issuecomment-1")
+	m.cfg.CopyURL.Comments = config.CopyURLAsk
 	m.prs[0].Comments[0].URL = "javascript:bad"
 	check(prURL)
+	m.cfg.CopyURL.Comments = config.CopyURLComment
 	m.prs[0].Comments = nil
 	m.prs[0].Reviews = []model.PRReview{{ID: "review", URL: prURL + "#pullrequestreview-1"}}
 	check(prURL + "#pullrequestreview-1")
@@ -91,6 +104,7 @@ deleted file mode 100644
 	for _, side := range []bool{false, true} {
 		m := modelWithPRs([]model.PullRequest{{URL: "https://github.com/o/r/pull/7", Files: []model.ChangedFile{{Path: "unrelated"}}}}, 0)
 		m.width, m.height, m.focus, m.summaryMode = 90, 16, FocusDiff, SummaryModeCommits
+		m.cfg.CopyURL.Commits = config.CopyURLCommit
 		m.cfg.Wrap.Diff, m.diffEnabled, m.sideBySide = true, true, side
 		m.diff, m.renderedCommitDiff, m.rawCommitDiff, m.commitDiffKey = rendered, rendered, patch, "full-oid"
 		m.commitFileStarts = starts
@@ -114,25 +128,34 @@ deleted file mode 100644
 			t.Fatalf("side=%t: no wrapped row in second file", side)
 		}
 		want := fileDiffURL("https://github.com/o/r/pull/7/commits/full-oid", "new name")
-		if got := m.contextualCopyURL(); got != want {
+		pr, _ := m.current()
+		if got, _ := m.copyURLChoice(pr); got != want {
 			t.Fatalf("side=%t offset=%d URL=%q, want %q", side, m.diffVP.YOffset(), got, want)
 		}
 	}
 }
 
-func TestCopyActionRoutesWithoutClipboard(t *testing.T) {
+func fakeClipboard(t *testing.T) string {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX fake clipboard command")
 	}
 	dir := t.TempDir()
+	path := filepath.Join(dir, "clipboard")
 	t.Setenv("PATH", dir)
-	t.Setenv("COPIED_URL", filepath.Join(dir, "clipboard"))
+	t.Setenv("COPIED_URL", path)
 	for _, name := range []string{"pbcopy", "xclip"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n/bin/cat > \"$COPIED_URL\"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return path
+}
+
+func TestCopyActionRoutesWithoutClipboard(t *testing.T) {
+	clipboard := fakeClipboard(t)
 	m := nativeCommentModel(t)
+	m.cfg.CopyURL = config.CopyURLConfig{Files: config.CopyURLFile, Comments: config.CopyURLComment}
 	m.focus = FocusSummary
 	m.prs[0].Comments[0].URL = "https://github.com/o/r/pull/7#issuecomment-101"
 	for _, name := range []string{"Summary", "compact Activity", "compact Diff"} {
@@ -160,9 +183,80 @@ func TestCopyActionRoutesWithoutClipboard(t *testing.T) {
 				t.Fatal("C did not schedule clipboard copy")
 			}
 			msg := cmd()
-			copied, err := os.ReadFile(os.Getenv("COPIED_URL"))
+			copied, err := os.ReadFile(clipboard)
 			if err != nil || !strings.HasSuffix(string(copied), want) {
 				t.Fatalf("clipboard result %q, %v, msg=%#v", copied, err, msg)
+			}
+		})
+	}
+}
+
+func TestCopyURLAsk(t *testing.T) {
+	const base = "https://github.com/o/r/pull/7"
+	for _, tc := range []struct {
+		name     string
+		tab      SummaryMode
+		focus    Focus
+		move     []string
+		decision rune
+		want     string
+	}{
+		{"File", SummaryModeFiles, FocusSummary, []string{"j"}, tea.KeyEnter, fileDiffURL(base+"/files", "visible.go")},
+		{"Commit", SummaryModeCommits, FocusSummary, nil, tea.KeyEnter, base},
+		{"Comment", SummaryModeComments, FocusDiff, []string{"j", "k"}, tea.KeyEsc, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clipboard := fakeClipboard(t)
+			m := modelWithPRs([]model.PullRequest{{
+				URL: base, Files: []model.ChangedFile{{Path: "visible.go"}},
+				Commits:  []model.PRCommit{{OID: "commit"}},
+				Comments: []model.PRComment{{URL: base + "#issuecomment-1"}},
+			}}, 0)
+			m.cfg.CopyURL = config.CopyURLConfig{Files: config.CopyURLAsk, Commits: config.CopyURLAsk, Comments: config.CopyURLAsk}
+			m.width, m.height = 60, 20
+			m = deliver(m, tea.ColorProfileMsg{Profile: colorprofile.ASCII})
+			m.mode, m.focus, m.summaryMode = ModeDetail, tc.focus, tc.tab
+			if tc.focus == FocusDiff {
+				m.mode = ModeDiff
+			}
+			previousMode := m.mode
+			next, cmd := m.Update(tea.KeyPressMsg{Text: "C"})
+			if cmd != nil {
+				t.Fatal("opening the chooser scheduled a clipboard copy")
+			}
+			m = next.(Model)
+			content := m.View().Content
+			if !strings.Contains(content, "› PR URL") || !strings.Contains(content, tc.name+" URL") {
+				t.Fatalf("chooser did not show PR and %s options:\n%s", tc.name, content)
+			}
+			m = deliver(m, tea.WindowSizeMsg{Width: 60, Height: 6})
+			content = m.View().Content
+			if !strings.Contains(content, "› PR URL") || !strings.Contains(content, tc.name+" URL") {
+				t.Fatalf("six-row chooser did not show PR and %s options:\n%s", tc.name, content)
+			}
+			for _, key := range tc.move {
+				m = pressKey(m, key)
+			}
+			// A refresh can replace the selected PR or its items while the chooser is open.
+			m.prs = []model.PullRequest{{URL: base + "8"}}
+			next, cmd = m.Update(tea.KeyPressMsg{Code: tc.decision})
+			m = next.(Model)
+			if m.mode != previousMode || m.focus != tc.focus || strings.Contains(m.View().Content, "Copy URL") {
+				t.Fatal("chooser did not return to the previous pane")
+			}
+			if tc.want == "" {
+				if cmd != nil {
+					t.Fatal("cancel scheduled a clipboard copy")
+				}
+				return
+			}
+			if cmd == nil {
+				t.Fatal("enter did not schedule a clipboard copy")
+			}
+			msg := cmd()
+			copied, err := os.ReadFile(clipboard)
+			if err != nil || string(copied) != tc.want {
+				t.Fatalf("clipboard result %q, want %q; err=%v, msg=%#v", copied, tc.want, err, msg)
 			}
 		})
 	}

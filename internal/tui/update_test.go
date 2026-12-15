@@ -2944,6 +2944,56 @@ func TestAtlantisConfirmationPreservesAnOpenApproval(t *testing.T) {
 	}
 }
 
+func TestAtlantisConfirmationWaitsForCopyURLChooser(t *testing.T) {
+	for _, decision := range []struct {
+		name string
+		key  rune
+		copy bool
+	}{
+		{"Enter", tea.KeyEnter, true},
+		{"Esc", tea.KeyEsc, false},
+	} {
+		t.Run(decision.name, func(t *testing.T) {
+			cfg := atlantisConfig()
+			cfg.CopyURL.Files = config.CopyURLAsk
+			confirm := true
+			cfg.Actions["atlantis-plan"] = config.ActionConfig{Operation: "comment", Comment: "atlantis plan", Commands: []string{"ap"}, Confirm: &confirm}
+			pr := model.PullRequest{Number: 1, Repo: "org/repo", State: "OPEN", HeadRefOID: "abc", Files: []model.ChangedFile{{Path: "file.go"}}}
+			m, provider := atlantisGuardModel(t, cfg, pr)
+			provider.getPR = pr
+
+			m = openCommandAndType(m, "ap")
+			m, check := keyUpdateResult(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			m.mode, m.focus, m.summaryMode = ModeDetail, FocusSummary, SummaryModeFiles
+			m = pressKey(m, "C")
+			m = runAtlantis(t, m, check)
+			if view := stripANSI(m.View().Content); !strings.Contains(view, "Copy URL") || m.prConfirmation.token != 0 {
+				t.Fatal("Atlantis confirmation interrupted the Copy URL chooser")
+			}
+
+			m, cmd := keyUpdateResult(m, tea.KeyPressMsg{Code: decision.key})
+			if m.copyPrompt.itemURL != "" || (cmd != nil) != decision.copy {
+				t.Fatalf("%s did not close the chooser with the expected clipboard action", decision.name)
+			}
+			if decision.copy {
+				fakeClipboard(t)
+				if result := commandResult[clipboardMsg](t, cmd); result.err != nil {
+					t.Fatal(result.err)
+				}
+			}
+			assertAtlantisPrompt(t, m)
+			m, cmd = keyUpdateResult(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			if cmd != nil || m.pendingPRAction() == nil || len(provider.comments) != 0 {
+				t.Fatal("Enter from the chooser authorized Atlantis")
+			}
+			_, cmd = keyUpdateResult(m, tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
+			if cmd == nil {
+				t.Fatal("Ctrl+Y did not start an Atlantis recheck")
+			}
+		})
+	}
+}
+
 func TestAtlantisGuardDialogShowsChoices(t *testing.T) {
 	cfg := atlantisConfig()
 	m, provider := atlantisGuardModel(t, cfg, model.PullRequest{Number: 1, Repo: "org/repo"})

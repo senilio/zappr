@@ -31,6 +31,7 @@ type Config struct {
 	Sort          string                  `yaml:"sort,omitempty"`
 	HideDrafts    bool                    `yaml:"hide_drafts"`
 	Wrap          WrapConfig              `yaml:"wrap"`
+	CopyURL       CopyURLConfig           `yaml:"copy_url,omitempty"`
 	Atlantis      AtlantisConfig          `yaml:"atlantis,omitempty"`
 	AuthorAliases map[string]string       `yaml:"author_aliases,omitempty"`
 	Actions       map[string]ActionConfig `yaml:"actions"`
@@ -48,6 +49,56 @@ type WrapConfig struct {
 	Inbox   bool `yaml:"inbox"`
 	Summary bool `yaml:"summary"`
 	Diff    bool `yaml:"diff"`
+}
+
+type CopyURLTarget string
+
+const (
+	CopyURLPR      CopyURLTarget = "pr"
+	CopyURLFile    CopyURLTarget = "file"
+	CopyURLCommit  CopyURLTarget = "commit"
+	CopyURLComment CopyURLTarget = "comment"
+	CopyURLAsk     CopyURLTarget = "ask"
+)
+
+type CopyURLConfig struct {
+	Files    CopyURLTarget `yaml:"files,omitempty"`
+	Commits  CopyURLTarget `yaml:"commits,omitempty"`
+	Comments CopyURLTarget `yaml:"comments,omitempty"`
+}
+
+func (cfg CopyURLConfig) withOverrides(section yaml.Node) (CopyURLConfig, error) {
+	if section.Kind == 0 {
+		return cfg, nil
+	}
+	var values map[string]yaml.Node
+	if err := section.Decode(&values); err != nil {
+		return cfg, fmt.Errorf("copy_url: %w", err)
+	}
+	for _, field := range []struct {
+		name        string
+		destination *CopyURLTarget
+		item        CopyURLTarget
+	}{
+		{"files", &cfg.Files, CopyURLFile},
+		{"commits", &cfg.Commits, CopyURLCommit},
+		{"comments", &cfg.Comments, CopyURLComment},
+	} {
+		node, ok := values[field.name]
+		if !ok {
+			continue
+		}
+		var target CopyURLTarget
+		if err := node.Decode(&target); err == nil {
+			switch target {
+			case CopyURLPR, field.item, CopyURLAsk:
+				*field.destination = target
+				continue
+			}
+		}
+		return cfg, fmt.Errorf("copy_url.%s must be pr, %s, or ask", field.name, field.item)
+	}
+	return cfg, nil
 }
 
 type AtlantisConfig struct {
@@ -155,6 +206,7 @@ func Default() Config {
 		Cache:      CacheConfig{Path: cachePath},
 		Sort:       "number",
 		HideDrafts: true,
+		CopyURL:    CopyURLConfig{Files: CopyURLPR, Commits: CopyURLPR, Comments: CopyURLPR},
 		Actions:    DefaultActions(),
 	}
 }
@@ -288,6 +340,7 @@ func Parse(data []byte) (Config, error) {
 		Sort          string                    `yaml:"sort,omitempty"`
 		HideDrafts    bool                      `yaml:"hide_drafts,omitempty"`
 		Wrap          WrapConfig                `yaml:"wrap"`
+		CopyURL       yaml.Node                 `yaml:"copy_url,omitempty"`
 		Atlantis      AtlantisConfig            `yaml:"atlantis,omitempty"`
 		AuthorAliases map[string]string         `yaml:"author_aliases,omitempty"`
 		Actions       map[string]actionOverride `yaml:"actions"`
@@ -315,6 +368,11 @@ func Parse(data []byte) (Config, error) {
 	cfg.Sort = file.Sort
 	cfg.HideDrafts = file.HideDrafts
 	cfg.Wrap = file.Wrap
+	copyURL, err := cfg.CopyURL.withOverrides(file.CopyURL)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.CopyURL = copyURL
 	cfg.Atlantis = file.Atlantis
 	cfg.AuthorAliases = file.AuthorAliases
 	for id, override := range file.Actions {
