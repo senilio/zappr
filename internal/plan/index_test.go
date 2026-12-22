@@ -1,9 +1,12 @@
 package plan
 
 import (
-	"github.com/senilio/zappr/internal/model"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/senilio/zappr/internal/model"
 )
 
 func outputBody(output string) string {
@@ -63,6 +66,23 @@ func TestOutcomeConflictingTotalsIsUnknown(t *testing.T) {
 func TestOutcomeZeroResourcesIsNotNoChanges(t *testing.T) {
 	if p := projectFor(t, "Plan: 0 to add, 0 to change, 0 to destroy."); p.Outcome != OutcomeUnknown {
 		t.Fatal(p)
+	}
+}
+
+func TestPlanCountOverflow(t *testing.T) {
+	maxCount := strconv.Itoa(math.MaxInt)
+	p := projectFor(t, "Plan: "+maxCount+"0 to add, 0 to change, 0 to destroy.")
+	if p.Totals != nil || p.Outcome != OutcomeUnknown || len(p.Issues) == 0 {
+		t.Errorf("out-of-range count accepted: totals=%v outcome=%v", p.Totals, p.Outcome)
+	}
+	p = projectFor(t, "No changes. Your infrastructure matches the configuration.\nPlan: "+maxCount+" to add, 1 to change, 0 to destroy.")
+	if p.Outcome != OutcomeUnknown {
+		t.Errorf("overflow hid conflicting effects: %v", p.Outcome)
+	}
+	body := strings.Replace(fixture(t, "aggregate-no-changes"), "0 with changes, 3 with no changes, 0 failed", maxCount+" with changes, "+maxCount+" with no changes, 5 failed", 1)
+	r := Parse([]model.PRComment{planComment("1", body, 0)}, true).Reports[0]
+	if r.Outcome != OutcomeUnknown || len(r.Issues) == 0 {
+		t.Errorf("overflow reconciled invalid aggregate: %v", r.Outcome)
 	}
 }
 func TestOutcomeExplicitNoChangesRequiresCompleteEvidence(t *testing.T) {

@@ -3,6 +3,7 @@ package cache
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,8 +13,25 @@ import (
 	"github.com/senilio/zappr/internal/model"
 )
 
+func TestOpenSQLitePreservesCustomParent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	store, err := OpenSQLite("custom.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if mode := sqliteFileMode(t, dir); mode != 0o755 {
+		t.Fatalf("working directory mode changed to %o", mode)
+	}
+}
+
 func TestOpenSQLitePrivateModes(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "cache")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "zappr")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir cache: %v", err)
 	}
@@ -100,6 +118,9 @@ func TestSQLiteStorePersistsPRs(t *testing.T) {
 		Draft:     true,
 		AutoMerge: true,
 	}
+	if _, err := store.Get(pr.Repo, pr.Number); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get before insert = %v, want ErrNotFound", err)
+	}
 	if err := store.Put(pr); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -139,6 +160,41 @@ func TestSQLiteStorePersistsPRs(t *testing.T) {
 	}
 	if prs[0].Skipped {
 		t.Fatal("unskip state not persisted")
+	}
+}
+
+func TestSQLiteSetSkipReturnsDatabaseErrors(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "zappr.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetSkip("owner/repo", 1, true); err == nil {
+		t.Fatal("SetSkip succeeded on a closed database")
+	}
+}
+
+func TestSQLitePutPreservesSkipWhenReplacingUnreadablePayload(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "zappr.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	pr := model.PullRequest{Repo: "owner/repo", Number: 1, Skipped: true}
+	if err := store.Put(pr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`update pull_requests set data = 'invalid'`); err != nil {
+		t.Fatal(err)
+	}
+	pr.Skipped = false
+	if err := store.Put(pr); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Get(pr.Repo, pr.Number); err != nil || !got.Skipped {
+		t.Fatalf("skipped = %v, error = %v", got.Skipped, err)
 	}
 }
 

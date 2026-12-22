@@ -71,11 +71,8 @@ func (m Model) inboxView() string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "zappr inbox %s", m.repo)
-	if m.inboxRefreshing {
-		b.WriteString(" ↻")
-	}
-	if age := m.inboxRefreshAge(timeNow()); age != "" {
-		fmt.Fprintf(&b, " %s", age)
+	if label := m.inboxRefreshLabel(timeNow()); label != "" {
+		fmt.Fprintf(&b, " %s", label)
 	}
 	b.WriteString("\n\n")
 	if failure := m.inboxRefreshFailure(); failure != "" {
@@ -149,11 +146,20 @@ func (m Model) approveView() string {
 }
 
 func (m Model) commentView() string {
-	pr, ok := m.actionPR()
-	if !ok {
+	if _, ok := m.actionPR(); !ok {
 		return m.inboxView()
 	}
-	return fmt.Sprintf("Comment on %s #%d\n\n%s\n\n%s submit  %s cancel\n", pr.Repo, pr.Number, m.comment, m.actionAlias("comment-submit"), m.actionAlias("comment-cancel"))
+	if m.width <= 0 || m.height <= 0 {
+		return m.commentPanel() + "\n"
+	}
+	draft := strings.ReplaceAll(commentPlainText(m.comment), "\t", "    ")
+	lines := strings.Split(ansi.Hardwrap(draft, m.width, true), "\n")
+	// Input is append-only. Keep the end of long drafts in view.
+	if m.height < 5 {
+		return fitScreen(strings.Join(lines[max(0, len(lines)-m.height):], "\n"), m.width, m.height)
+	}
+	m.comment = strings.Join(lines[max(0, len(lines)-(m.height-4)):], "\n")
+	return fitScreen(m.commentPanel(), m.width, m.height)
 }
 
 func (m Model) helpView() string {
@@ -257,32 +263,11 @@ func (m Model) helpPanel() string {
 	var matches []string
 	query := strings.ToLower(m.helpInput)
 	for _, line := range strings.Split(content, "\n") {
-		if strings.Contains(strings.ToLower(line), query) {
+		if strings.Contains(strings.ToLower(ansi.Strip(line)), query) {
 			matches = append(matches, line)
 		}
 	}
 	return strings.Join(matches, "\n")
-}
-
-func (m Model) actionHelpLine(action tuiAction) string {
-	aliases := truncateANSIWidth(actionAliases(action), 18)
-	label := actionDisplayLabel(action)
-	if action.Confirmation != confirmationNone {
-		label += " [?]"
-	}
-	width := min(66, m.width-10) - 22
-	if m.width <= 0 {
-		width = len(label)
-	}
-	return fmt.Sprintf("  %-18s %s", aliases, truncateANSIWidth(label, max(1, width)))
-}
-
-func actionAliases(action tuiAction) string {
-	aliases := append([]string(nil), action.Keys...)
-	for _, command := range action.Commands {
-		aliases = append(aliases, ":"+command)
-	}
-	return strings.Join(aliases, "/")
 }
 
 func actionDisplayLabel(action tuiAction) string {
@@ -595,11 +580,6 @@ func (m Model) selectedInboxPreserveRanges(bodyHeight int) []preserveRange {
 	return nil
 }
 
-func (m Model) selectedInboxYOffset(contentH int) int {
-	w, _, _ := m.paneInnerWidths()
-	return m.inboxOffset(w, contentH)
-}
-
 func fitScreen(content string, width int, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
@@ -658,26 +638,6 @@ func (m Model) actionAlias(id string) string {
 		return ""
 	}
 	return truncateANSIWidth(strings.Join(action.Keys, "/"), 18)
-}
-
-func (m Model) footerView() string {
-	if m.width < minMediumWidth {
-		return railView(m.theme.Styles.Footer.Width(m.width).Render(m.footerShortcuts([]shortcut{{"v", "diff"}, {"a", "approve"}, {"c", "comment"}})), m.width)
-	}
-	var keys []shortcut
-	switch m.focus {
-	case FocusDiff:
-		keys = []shortcut{{"left/right", "pan"}, {"n/p", "file"}, {"x", m.diffMode.String()}, {"s", "side-by-side"}, {"V", "pager"}, {"esc", "back"}}
-	case FocusSummary:
-		if m.summaryMode == SummaryModeCommits {
-			keys = []shortcut{{"j/k", "select"}, {"left/right", "pan"}, {"v", "diff"}, {"a", "approve"}, {"esc", "inbox"}}
-		} else {
-			keys = []shortcut{{"v", "diff"}, {"a", "approve"}, {"c", "comment"}, {"r", "refresh"}, {"esc", "inbox"}}
-		}
-	default:
-		keys = []shortcut{{"f", "filter"}, {"o", "open"}, {"C", "copy URL"}, {"v", "diff"}, {"a", "approve"}, {"c", "comment"}, {"r", "refresh"}}
-	}
-	return railView(m.theme.Styles.Footer.Width(m.width).Render(m.footerShortcuts(keys)), m.width)
 }
 
 func railView(s string, width int) string {
@@ -797,22 +757,21 @@ func (m Model) inboxTitle() string {
 	if len(m.prs) != 0 {
 		selected = m.selected + 1
 	}
-	title := m.titledPane(fmt.Sprintf("Inbox (%d/%d)", selected, len(m.prs)), m.inboxScrollPct())
-	if m.inboxRefreshing {
-		title += " ↻"
-	}
-	return title
+	return m.titledPane(fmt.Sprintf("Inbox (%d/%d)", selected, len(m.prs)), m.inboxScrollPct())
 }
 
-func (m Model) inboxRefreshAge(now time.Time) string {
+func (m Model) inboxRefreshLabel(now time.Time) string {
+	if m.inboxRefreshByKey {
+		return "refreshing…"
+	}
 	if m.lastInboxRefresh.IsZero() {
 		return ""
 	}
 	age := now.Sub(m.lastInboxRefresh)
-	if age < 0 {
-		age = 0
+	if age < 5*time.Second {
+		return "now"
 	}
-	return shortDuration(age)
+	return shortDuration(age.Truncate(5 * time.Second))
 }
 
 const inboxRefreshFailed = "Inbox refresh failed"
@@ -975,8 +934,9 @@ func (m Model) pane(title string, content string, width int, height int, focus F
 	box := style.Width(width).Height(height).Render(content)
 	rightTitle := ""
 	if focus == FocusInbox {
-		if age := m.inboxRefreshAge(timeNow()); age != "" {
-			rightTitle = fmt.Sprintf("%4s", age)
+		rightTitle = m.inboxRefreshLabel(timeNow())
+		if rightTitle != "" && !m.theme.NoColor {
+			rightTitle = m.theme.Styles.Muted.Render(rightTitle)
 		}
 	}
 	return embedTitle(box, title, rightTitle, style, m.theme.NoColor)
@@ -996,8 +956,7 @@ func fitPaneContent(content string, width int, height int) string {
 	return strings.Join(lines, "\n")
 }
 
-// embedTitle puts the title in the top border and an optional label at its
-// right edge. Both use the border color, and the corner glyphs are preserved.
+// embedTitle centers the title and adds a pre-styled label if it fits beside it.
 func embedTitle(box string, title string, rightTitle string, style lipgloss.Style, noColor bool) string {
 	lines := strings.SplitN(box, "\n", 2)
 	if len(lines) == 0 {
@@ -1016,18 +975,8 @@ func embedTitle(box string, title string, rightTitle string, style lipgloss.Styl
 		return box
 	}
 	available := lineWidth - 2 // exclude corner cols
-	rightSegment := ""
-	titleSpace := available
-	if rightTitle != "" {
-		rightWidth := lipgloss.Width(rightTitle) + 2
-		// Leave room for " title " and a border glyph between the labels.
-		if available >= rightWidth+4 {
-			rightSegment = " " + rightTitle + " "
-			titleSpace -= rightWidth + 1
-		}
-	}
-	if lipgloss.Width(title)+2 > titleSpace {
-		title = ansi.Truncate(title, titleSpace-2, "…")
+	if lipgloss.Width(title)+2 > available {
+		title = ansi.Truncate(title, available-2, "…")
 	}
 
 	// Build styled title segment " title ".
@@ -1038,8 +987,13 @@ func embedTitle(box string, title string, rightTitle string, style lipgloss.Styl
 	segment := titleStyle.Render(" " + title + " ")
 	segWidth := lipgloss.Width(title) + 2 // visual width of the segment
 
-	leftPad := min((available-segWidth)/2, titleSpace-segWidth)
-	rightPad := available - segWidth - leftPad - lipgloss.Width(rightSegment)
+	leftPad := (available - segWidth) / 2
+	rightPad := available - segWidth - leftPad
+	rightSegment := ""
+	if rightTitle != "" && rightPad >= lipgloss.Width(rightTitle)+3 {
+		rightSegment = " " + rightTitle + " "
+		rightPad -= lipgloss.Width(rightSegment)
+	}
 
 	// Strip ANSI from topLine to slice by rune position (corners + filler).
 	plain := stripANSI(topLine)
@@ -1072,7 +1026,7 @@ func embedTitle(box string, title string, rightTitle string, style lipgloss.Styl
 	}
 
 	left := borderStyle.Render(cornerL + strings.Repeat(filler, leftPad))
-	right := borderStyle.Render(strings.Repeat(filler, rightPad) + rightSegment + cornerR)
+	right := borderStyle.Render(strings.Repeat(filler, rightPad)) + rightSegment + borderStyle.Render(cornerR)
 	newTop := left + segment + right
 
 	return newTop + rest
@@ -1125,17 +1079,6 @@ func fitPaneContentWidth(content string, width int) string {
 	lines := strings.Split(content, "\n")
 	for i := range lines {
 		lines[i] = truncatePaneLineWidth(lines[i], width)
-	}
-	return strings.Join(lines, "\n")
-}
-
-func fitContentWidthExact(content string, width int) string {
-	if width <= 0 {
-		return ""
-	}
-	lines := strings.Split(content, "\n")
-	for i := range lines {
-		lines[i] = truncateANSIWidth(lines[i], width)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1432,7 +1375,13 @@ func (m Model) renderDiffViewport(width int, height int) string {
 }
 
 func (m Model) renderFullFileContent(content string, marks diffMarks) string {
-	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	if content == "" {
+		if len(marks.deletedBefore[1]) == 0 {
+			return m.theme.Styles.Muted.Render("empty file")
+		}
+		lines = nil
+	}
 	lineNoW := len(fmt.Sprintf("%d", len(lines)))
 	s := m.theme.Styles
 	var b strings.Builder
@@ -1465,13 +1414,7 @@ func (m Model) renderFullFileContent(content string, marks diffMarks) string {
 // Shortcodes need a letter, so clock times such as 00:01:12 stay intact.
 var emojiShortcodePattern = regexp.MustCompile(`:[A-Za-z0-9_+\-]*[A-Za-z][A-Za-z0-9_+\-]*:`)
 
-func stripEmojiShortcodes(s string) string {
-	s = emojiShortcodePattern.ReplaceAllString(s, "")
-	s = strings.Join(strings.Fields(s), " ")
-	return s
-}
-
-var diffHunkHeaderPattern = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
+var diffHunkHeaderPattern = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
 type diffMarks struct {
 	added         map[int]bool
@@ -1482,11 +1425,15 @@ func diffFileMarks(diff string) diffMarks {
 	marks := diffMarks{added: make(map[int]bool), deletedBefore: make(map[int][]string)}
 	newLine := 0
 	for _, line := range strings.Split(diff, "\n") {
-		if matches := diffHunkHeaderPattern.FindStringSubmatch(line); len(matches) == 2 {
+		if matches := diffHunkHeaderPattern.FindStringSubmatch(line); matches != nil {
 			fmt.Sscanf(matches[1], "%d", &newLine)
+			// A zero-length range starts after the numbered context line.
+			if matches[2] == "0" {
+				newLine++
+			}
 			continue
 		}
-		if newLine == 0 || strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
+		if newLine == 0 {
 			continue
 		}
 		switch {
@@ -1837,19 +1784,6 @@ func shortDuration(d time.Duration) string {
 
 func timeNow() time.Time { return time.Now() }
 
-func truncate(s string, width int) string {
-	if width <= 0 || len(s) <= width {
-		return s
-	}
-	if width <= 1 {
-		return "."
-	}
-	if width <= 3 {
-		return s[:width]
-	}
-	return s[:width]
-}
-
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func stripANSI(s string) string {
@@ -1863,10 +1797,18 @@ func stripANSI(s string) string {
 // wrapping/misalignment. We strip these while preserving color (SGR) codes.
 var csiNonSGRPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-LN-Za-ln-z~]`)
 
-// stripNonSGR removes non-SGR CSI escape sequences (e.g. ESC[0K) while leaving
-// SGR color codes intact.
+// Only retain printable text, line breaks, tabs and SGR styles from diff output.
 func stripNonSGR(s string) string {
-	return csiNonSGRPattern.ReplaceAllString(s, "")
+	var b strings.Builder
+	var state byte
+	for len(s) > 0 {
+		seq, _, n, next, printable := decodeModalSequence(s, state)
+		if printable || seq == "\n" || seq == "\t" || strings.HasPrefix(seq, "\x1b[") && strings.HasSuffix(seq, "m") {
+			b.WriteString(seq)
+		}
+		s, state = s[n:], next
+	}
+	return b.String()
 }
 
 func min(a, b int) int {

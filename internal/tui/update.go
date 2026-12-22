@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/senilio/zappr/internal/app"
@@ -27,8 +27,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	oldRaw := m.sideLayoutRaw()
 	next, cmd := m.update(msg)
 	n := next.(Model)
-	n.reconcilePRActionConfirmation(m.copyPrompt.itemURL != "")
+	n.reconcilePRActionConfirmation(m.copyPrompt.itemURL != "" || m.prConfirmation.token != 0)
 	n.leaveDescriptionOnNavigation(m, msg)
+	// Expansion belongs to the file the user opened.
+	if n.diffMode == DiffModeFile && (!n.diffEnabled || n.fileIndex != m.fileIndex || n.summaryMode != m.summaryMode) {
+		n.diffMode = DiffModeHunks
+	}
+	if n.width > 0 && n.width < minMediumWidth && (n.focus != m.focus || n.mode != m.mode || n.width != m.width) &&
+		(n.mode == ModeInbox || n.mode == ModeDetail || n.mode == ModeDiff) {
+		switch n.focus {
+		case FocusInbox:
+			n.mode = ModeInbox
+		case FocusSummary:
+			n.mode = ModeDetail
+		case FocusDiff:
+			n.mode = ModeDiff
+		}
+	}
 	// Keep stored content current for scrolling and the pre-Update mouse filter.
 	if n.focus != m.focus || n.mode != m.mode {
 		n.resizeViewports()
@@ -116,6 +131,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if current {
 			m.inboxRefreshing = false
+			m.inboxRefreshByKey = false
 		}
 		if latest {
 			m.inboxRefreshErr = msg.err
@@ -151,7 +167,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.renderedCommitDiff = msg.rendered
 		m.rawCommitDiff = msg.raw
 		m.commitFileStarts = msg.fileStarts
-		m.diffVP.GotoTop()
+		if !m.readerContentActive() && m.diffMode != DiffModeFile {
+			m.diffVP.GotoTop()
+		}
 		m.syncDiffVP()
 		return m, nil
 
@@ -170,7 +188,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.fileLoadErr = ""
 		m.fileContentKey = msg.key
 		m.fileContent = msg.content
-		m.diffVP.GotoTop()
+		if !m.readerContentActive() {
+			m.diffVP.GotoTop()
+		}
 		m.syncDiffVP()
 		return m, m.completeStatus(msg.owner, "", false)
 
@@ -194,8 +214,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.diffFiles = msg.files
 		m.renderedFiles = msg.renderedFiles
 		m.diffFileStarts = msg.fileStarts
-		m.diffXOffset = 0
-		m.diffVP.GotoTop()
+		if !m.readerContentActive() && m.diffMode != DiffModeFile && m.summaryMode != SummaryModeCommits {
+			m.diffXOffset = 0
+			m.diffVP.GotoTop()
+		}
 		m.syncDiffVP()
 		return m, m.completeStatus(msg.owner, "", false)
 
@@ -320,7 +342,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.MouseClickMsg:
-		if msg.Button == tea.MouseLeft {
+		if msg.Button == tea.MouseLeft && (m.mode == ModeInbox || m.mode == ModeDetail || m.mode == ModeDiff) {
 			return m.handleMouseClick(msg)
 		}
 	}
@@ -337,6 +359,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.summaryVP, cmd = m.summaryVP.Update(msg)
 	case FocusDiff:
 		m.diffVP, cmd = m.diffVP.Update(msg)
+		if _, wheel := msg.(tea.MouseWheelMsg); wheel && !m.cfg.Wrap.Diff {
+			m.diffXOffset = m.diffVP.XOffset()
+		}
 	}
 	if cmd != nil {
 		return m, cmd
@@ -424,6 +449,9 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	region, ok := m.paneRegionAt(msg.X, msg.Y)
 	if !ok {
 		return m, nil
+	}
+	if m.invalidatedPRModal == ModeComment {
+		m.resumeAfterComment()
 	}
 	m.focus = region.focus
 	switch region.focus {
@@ -549,6 +577,9 @@ func (m Model) executeAction(action tuiAction) (tea.Model, tea.Cmd) {
 		}
 	}
 	if action.ID == "summary-plan" {
+		if m.mode == ModeCommand {
+			m.cancelPRModal()
+		}
 		cmd := m.openPlan()
 		return m, cmd
 	}
@@ -707,6 +738,7 @@ func (m Model) executeAction(action tuiAction) (tea.Model, tea.Cmd) {
 		case FocusDiff:
 			m.diffVP.GotoTop()
 		default: // FocusInbox
+			m.inboxManualScroll = false
 			if m.selected != 0 {
 				m.selected = 0
 				m.resetPRViewState()
@@ -724,6 +756,7 @@ func (m Model) executeAction(action tuiAction) (tea.Model, tea.Cmd) {
 		case FocusDiff:
 			m.diffVP.GotoBottom()
 		default: // FocusInbox
+			m.inboxManualScroll = false
 			last := len(m.prs) - 1
 			if last >= 0 && m.selected != last {
 				m.selected = last
@@ -923,10 +956,10 @@ func (m Model) executeAction(action tuiAction) (tea.Model, tea.Cmd) {
 			cmd := m.enqueuePRAction(pr, queuedPRAction{})
 			return m, cmd
 		}
-		refresh := m.startInboxRefresh()
-		return m, refresh
+		fallthrough
 	case "refresh-inbox":
 		refresh := m.startInboxRefresh()
+		m.inboxRefreshByKey = refresh != nil
 		return m, refresh
 	case "toggle-description":
 		m.toggleDescription()
@@ -944,6 +977,10 @@ func (m Model) executeAction(action tuiAction) (tea.Model, tea.Cmd) {
 			// "enabled" alone no longer means the full-screen view is open.
 			m.diffEnabled = true
 			m.syncDiffVP()
+			if m.summaryMode == SummaryModeCommits {
+				m.mode, m.focus = ModeDiff, FocusDiff
+				return m, m.autoCommitDiffCmd()
+			}
 			if m.diff != "" || m.summaryMode == SummaryModeComments || m.summaryMode == SummaryModePlan {
 				m.mode = ModeDiff
 				m.focus = FocusDiff
@@ -962,6 +999,9 @@ func (m Model) executeAction(action tuiAction) (tea.Model, tea.Cmd) {
 		// Wide/medium: toggle diff pane content.
 		m.diffEnabled = !m.diffEnabled
 		if m.diffEnabled {
+			if m.diffLoadErr != "" {
+				m.diffLoadKey = ""
+			}
 			if m.mode == ModeInbox {
 				m.mode = ModeDetail
 			}
@@ -1017,7 +1057,7 @@ func (m Model) executeAction(action tuiAction) (tea.Model, tea.Cmd) {
 		m.diffVP.GotoTop()
 		m.syncDiffVP()
 		key := m.selectedFileContentKey()
-		if m.fileContentKey == key && m.fileContent != "" {
+		if m.fileContentKey == key {
 			return m, nil
 		}
 		path := pr.Files[m.fileIndex].Path
@@ -1177,7 +1217,7 @@ func (m *Model) autoCommitDiffCmd() tea.Cmd {
 }
 
 func (m *Model) resizeViewports() {
-	// Set the stored viewport heights so that vpCanScroll and ScrollDown/ScrollUp
+	// Set the stored viewport heights so that ScrollDown/ScrollUp
 	// work correctly between renders. Only the header occupies a chrome line.
 	// Pane border adds 2 lines vertically. These constants mirror the layout
 	// functions (wideLayout / mediumLayout) and the pane frame size (2).
@@ -1384,12 +1424,11 @@ func (m *Model) syncSummaryVP() {
 	}
 }
 
-// syncDiffVP updates the stored diffVP's content so that TotalLineCount is
-// accurate for vpCanScroll checks and j/k scrolling works correctly.
+// syncDiffVP keeps the line count and scroll bounds current between renders.
 // Lines are stored at full width — the viewport's ansi.Cut windows horizontally.
 // Width is set to the real diff-pane inner width so scroll % and cut are correct.
 func (m *Model) syncDiffVP() {
-	if !m.largePaneActive() || (!m.readerContentActive() && m.diff == "") {
+	if !m.largePaneActive() || (!m.readerContentActive() && m.diff == "" && m.renderedCommitDiff == "" && m.diffMode != DiffModeFile) {
 		return
 	}
 	// Use the real visible diff content width so horizontal cut matches render.
@@ -1404,6 +1443,7 @@ func (m *Model) syncDiffVP() {
 		m.diffVPLayout = layout
 	}
 	m.diffXOffset = min(m.diffXOffset, m.maxDiffXOffset())
+	m.diffVP.SetXOffset(m.diffXOffset)
 }
 
 func (m *Model) currentDiffContent() string {
@@ -1478,7 +1518,7 @@ func (m Model) selectedFileContentKey() string {
 }
 
 func (m *Model) currentFileContent() string {
-	if m.fileContentKey != m.selectedFileContentKey() || m.fileContent == "" {
+	if m.fileContentKey == "" || m.fileContentKey != m.selectedFileContentKey() {
 		return ""
 	}
 	raw, theme := m.selectedRawDiffFile(), m.layoutTheme()
@@ -1561,22 +1601,10 @@ func diffRenderWidth(visibleWidth int) int {
 }
 
 func (m *Model) cycleSortMode() tea.Cmd {
-	current := 0
-	if pr, ok := m.current(); ok {
-		current = pr.Number
-	}
 	m.sortMode = m.sortMode.Next()
 	m.cfg.Sort = m.sortMode.String()
 	m.applyPRSettings()
 	m.message = "sort: " + m.sortMode.String()
-	if current != 0 {
-		for i, pr := range m.prs {
-			if pr.Number == current {
-				m.selected = i
-				break
-			}
-		}
-	}
 	return m.saveSettings()
 }
 
@@ -1613,10 +1641,6 @@ func (m *Model) applyPRSettings() {
 	if pr, ok := m.current(); ok && keyForPR(pr) != current {
 		m.resetPRViewState()
 	}
-}
-
-func vpCanScroll(vp viewport.Model) bool {
-	return vp.TotalLineCount() > vp.VisibleLineCount()
 }
 
 func sortPRs(prs []model.PullRequest, sortMode app.SortMode) []model.PullRequest {
@@ -1657,11 +1681,15 @@ func (m Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "settings-toggle":
 		if m.settingsCursor == 0 {
+			before, _ := m.current()
 			m.hideDrafts = !m.hideDrafts
 			m.cfg.HideDrafts = m.hideDrafts
 			m.applyPRSettings()
 			m.message = draftFilterMessage(m.hideDrafts)
 			save := m.saveSettings()
+			if after, ok := m.current(); ok && keyForPR(before) != keyForPR(after) && m.app != nil {
+				save = tea.Batch(save, m.selectionCmd())
+			}
 			if !m.hideDrafts {
 				refresh := m.startInboxRefresh()
 				return m, tea.Batch(save, refresh)
@@ -1742,16 +1770,19 @@ func (m Model) handleCommentKey(key string) (tea.Model, tea.Cmd) {
 			owner := m.startStatus("commenting…")
 			return m, commentCmd(m.app, pr, body, owner, closedRevision)
 		case "comment-backspace":
-			if len(m.comment) > 0 {
-				m.comment = m.comment[:len(m.comment)-1]
-			}
+			m.comment = deleteLastRune(m.comment)
 			return m, nil
 		}
 	}
-	if len(key) == 1 {
+	if utf8.RuneCountInString(key) == 1 {
 		m.comment += key
 	}
 	return m, nil
+}
+
+func deleteLastRune(s string) string {
+	_, size := utf8.DecodeLastRuneInString(s)
+	return s[:len(s)-size]
 }
 
 func (m Model) handleCommandKey(key string) (tea.Model, tea.Cmd) {
@@ -1762,30 +1793,13 @@ func (m Model) handleCommandKey(key string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if control && action.ID == "command-submit" {
-		command, ok := m.actions.exactCommand(m.commandInput)
-		if !ok {
-			// No exact match; try cursor-selected command from matching list
-			matches := m.actions.matchingCommands(m.commandInput)
-			if len(matches) == 0 {
-				return m, nil
-			}
-			idx := m.commandCursor
-			if idx < 0 {
-				idx = 0
-			}
-			if idx >= len(matches) {
-				idx = len(matches) - 1
-			}
-			command = matches[idx].action
-			// Normalize the input to the alias that actually matched so the
-			// confirmation prompt names the command the user selected.
-			m.commandInput = matches[idx].alias
-			ok = true
-		}
-		if !ok {
+		matches := m.actions.matchingCommands(m.commandInput)
+		if len(matches) == 0 {
 			return m, nil
 		}
-		return m.triggerAction(command)
+		match := matches[min(max(0, m.commandCursor), len(matches)-1)]
+		m.commandInput = match.alias
+		return m.triggerAction(match.action)
 	}
 	if control && action.ID == "command-next" {
 		matches := m.actions.matchingCommands(m.commandInput)
@@ -1805,14 +1819,12 @@ func (m Model) handleCommandKey(key string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if control && action.ID == "command-backspace" {
-		if len(m.commandInput) > 0 {
-			m.commandInput = m.commandInput[:len(m.commandInput)-1]
-		}
+		m.commandInput = deleteLastRune(m.commandInput)
 		m.commandCursor = 0
 		return m, nil
 	}
 	// Accept printable single characters (no spaces)
-	if len(key) == 1 && key != " " {
+	if utf8.RuneCountInString(key) == 1 && key != " " {
 		m.commandInput += key
 		m.commandCursor = 0
 	}
@@ -1854,11 +1866,11 @@ func (m Model) handleHelpKey(key string) (tea.Model, tea.Cmd) {
 		m.helpVP.GotoBottom()
 	case "backspace", "ctrl+h":
 		if len(m.helpInput) > 0 {
-			m.helpInput = m.helpInput[:len(m.helpInput)-1]
+			m.helpInput = deleteLastRune(m.helpInput)
 			m.syncHelpVP()
 		}
 	default:
-		if len(key) == 1 {
+		if utf8.RuneCountInString(key) == 1 {
 			m.helpInput += key
 			m.syncHelpVP()
 		}

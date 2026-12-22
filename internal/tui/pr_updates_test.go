@@ -87,6 +87,36 @@ func commandResult[T any](t *testing.T, cmd tea.Cmd) T {
 	return msg
 }
 
+func TestPostMergeInboxRefreshRemovesSelectedPR(t *testing.T) {
+	m, provider, target, remaining := observationModel(t)
+	action := commandResult[actionMsg](t, mergePRCmd(m.app, target, 0, 0))
+	next, cmd := m.Update(action)
+	m = deliver(next.(Model), commandResult[refreshMsg](t, cmd))
+	if current, ok := m.current(); !ok || current.Number != target.Number || m.inboxRefreshErr != nil {
+		t.Fatalf("merge requested while still open: selected = %d, refresh error = %v", current.Number, m.inboxRefreshErr)
+	}
+
+	target.State = "MERGED"
+	provider.listedPRs = []model.PullRequest{target, remaining}
+	provider.listIncomplete = true
+	provider.getPR = remaining
+	m, cmd = keyUpdate(m, "R")
+	next, cmd = m.Update(commandResult[refreshMsg](t, cmd))
+	m = next.(Model)
+	if m.inboxRefreshErr != nil {
+		t.Fatalf("refresh with merged PR in listing: %v", m.inboxRefreshErr)
+	}
+	if current, ok := m.current(); !ok || current.Number != remaining.Number || len(m.prs) != 1 {
+		t.Fatalf("selected = %d, inbox = %+v, want only PR #%d", current.Number, m.prs, remaining.Number)
+	}
+	if _, err := m.app.Cache.Get(target.Repo, target.Number); err == nil {
+		t.Fatal("merged PR stayed in cache")
+	}
+	if details := commandResult[refreshPRMsg](t, cmd); details.requestKey != keyForPR(remaining) || details.err != nil {
+		t.Fatalf("details refresh = %+v, want PR #%d", details, remaining.Number)
+	}
+}
+
 func TestPRRefreshDeliveryOrder(t *testing.T) {
 	for _, scenario := range []string{"head", "manual head", "closure"} {
 		for _, order := range []string{"full first", "targeted first"} {

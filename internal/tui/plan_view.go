@@ -167,6 +167,16 @@ func (m Model) planRenderedDetail() plan.Rendered {
 		return plan.Rendered{Text: "Selected plan report is unavailable. Choose another report or view."}
 	}
 	var b strings.Builder
+	node, _ := m.selectedPlanNode()
+	if node.Kind == plan.NodeReport {
+		for _, other := range m.planState.doc.Reports {
+			if other.ID == node.ReportID {
+				report = other
+				b.WriteString("Report preview\n")
+				break
+			}
+		}
+	}
 	b.WriteString(planContext(report) + "\n\n")
 	bodyStart := -1
 	var bodyRows []int
@@ -180,16 +190,7 @@ func (m Model) planRenderedDetail() plan.Rendered {
 	if len(report.Issues) > 0 {
 		b.WriteByte('\n')
 	}
-	node, _ := m.selectedPlanNode()
 	switch node.Kind {
-	case plan.NodeReport:
-		if m.planState.doc != nil {
-			for _, other := range m.planState.doc.Reports {
-				if other.ID == node.ReportID {
-					b.WriteString("Report preview\n" + planContext(other) + "\n" + planOverall(other))
-				}
-			}
-		}
 	case plan.NodeSource:
 		if pr, found := m.current(); found {
 			for _, c := range pr.Comments {
@@ -220,19 +221,18 @@ func (m Model) planRenderedDetail() plan.Rendered {
 					}
 				}
 			} else if !p.DetailAvailable {
-				b.WriteString("\nindividual project output is unavailable; outcome is reported by the aggregate.\n")
-			} else if len(p.Resources) == 0 {
+				b.WriteString("\nindividual project output is unavailable")
+				if p.Evidence == "aggregate" {
+					b.WriteString("; outcome is reported by the aggregate")
+				}
+				b.WriteString(".\n")
+			} else {
 				b.WriteString("\nOriginal project output\n")
 				rows := make([]int, len(strings.Split(p.Text, "\n")))
 				for i := range rows {
 					rows[i] = i
 				}
 				writeBody(p.Text, rows)
-			} else {
-				fmt.Fprintf(&b, "\n%d indexed resources:\n", len(p.Resources))
-				for _, r := range p.Resources {
-					fmt.Fprintf(&b, "%s %s\n", r.Action, r.Address)
-				}
 			}
 		}
 	default:

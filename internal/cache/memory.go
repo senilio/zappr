@@ -28,7 +28,7 @@ func (s *MemoryStore) Get(repo string, number int) (model.PullRequest, error) {
 	key := cacheKey(repo, number)
 	pr, ok := s.prs[key]
 	if !ok {
-		return model.PullRequest{}, fmt.Errorf("not found: %s#%d", repo, number)
+		return model.PullRequest{}, fmt.Errorf("%w: %s#%d", ErrNotFound, repo, number)
 	}
 	return pr, nil
 }

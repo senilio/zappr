@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+func TestParseRejectsNegativeRefreshInterval(t *testing.T) {
+	for _, interval := range []string{"-1s", "-1"} {
+		if _, err := Parse([]byte("refresh:\n  interval: " + interval + "\n")); err == nil {
+			t.Errorf("accepted negative refresh interval %s", interval)
+		}
+	}
+}
+
 func TestAuthorAliasesRoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	empty, err := Parse(nil)
@@ -579,15 +587,6 @@ func fileMode(t *testing.T, path string) os.FileMode {
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	return info.Mode().Perm()
-}
-
-func actionLine(data, id string) string {
-	for _, line := range strings.Split(data, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), id+":") {
-			return line
-		}
-	}
-	return ""
 }
 
 func TestDefaultPillsIsRounded(t *testing.T) {

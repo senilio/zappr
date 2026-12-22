@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/senilio/zappr/internal/config"
 	"github.com/senilio/zappr/internal/model"
 	_ "modernc.org/sqlite"
 )
@@ -17,15 +18,34 @@ type SQLiteStore struct {
 	db   *sql.DB
 }
 
-func OpenSQLite(path string) (*SQLiteStore, error) {
+// PrepareFile ensures SQLite creates its journal beside a private database.
+// Only the default cache directory belongs to zappr.
+func PrepareFile(path string) error {
 	if path == "" {
-		return nil, fmt.Errorf("cache path is required")
+		return fmt.Errorf("cache path is required")
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if def, err := config.DefaultCachePath(); err == nil && dir == filepath.Dir(def) {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func OpenSQLite(path string) (*SQLiteStore, error) {
+	if err := PrepareFile(path); err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", path)
@@ -47,9 +67,7 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 }
 
 func (s *SQLiteStore) Put(pr model.PullRequest) error {
-	if old, err := s.get(pr.Repo, pr.Number); err == nil {
-		pr.Skipped = old.Skipped
-	}
+	// The skipped column is local state. Refreshes only set it on insert.
 	data, err := json.Marshal(pr)
 	if err != nil {
 		return err
@@ -61,15 +79,10 @@ on conflict(repo, number) do update set
   title = excluded.title,
   author = excluded.author,
   ci_status = excluded.ci_status,
-  skipped = excluded.skipped,
   data = excluded.data,
   updated_at = excluded.updated_at
 `, pr.Repo, pr.Number, pr.Title, pr.Author, pr.CIStatus, boolToInt(pr.Skipped), string(data), time.Now().UTC().Format(time.RFC3339))
 	return err
-}
-
-func (s *SQLiteStore) Get(repo string, number int) (model.PullRequest, error) {
-	return s.get(repo, number)
 }
 
 func (s *SQLiteStore) Delete(repo string, number int) error {
@@ -154,16 +167,7 @@ func (s *SQLiteStore) PruneRepo(repo string, openNumbers map[int]bool) error {
 }
 
 func (s *SQLiteStore) SetSkip(repo string, number int, skipped bool) error {
-	pr, err := s.get(repo, number)
-	if err != nil {
-		return nil
-	}
-	pr.Skipped = skipped
-	data, err := json.Marshal(pr)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`update pull_requests set skipped = ?, data = ?, updated_at = ? where repo = ? and number = ?`, boolToInt(skipped), string(data), time.Now().UTC().Format(time.RFC3339), repo, number)
+	_, err := s.db.Exec(`update pull_requests set skipped = ?, updated_at = ? where repo = ? and number = ?`, boolToInt(skipped), time.Now().UTC().Format(time.RFC3339), repo, number)
 	return err
 }
 
@@ -220,10 +224,13 @@ alter table pull_requests drop column risk;`); err != nil {
 	return tx.Commit()
 }
 
-func (s *SQLiteStore) get(repo string, number int) (model.PullRequest, error) {
+func (s *SQLiteStore) Get(repo string, number int) (model.PullRequest, error) {
 	var data string
 	var skipped int
 	err := s.db.QueryRow(`select data, skipped from pull_requests where repo = ? and number = ?`, repo, number).Scan(&data, &skipped)
+	if err == sql.ErrNoRows {
+		return model.PullRequest{}, ErrNotFound
+	}
 	if err != nil {
 		return model.PullRequest{}, err
 	}

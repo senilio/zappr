@@ -92,7 +92,7 @@ func (p *GHProvider) CheckPRAction(ctx context.Context, repo string, number int,
 		return PRActionCheck{}, fmt.Errorf("unknown pull request state %q", raw.State)
 	}
 	checks, known := decodeChecks(raw.StatusCheckRollup)
-	pr := raw.toModelWithChecks(repo, checks)
+	pr := raw.toModelWithChecks(repo, checks, known)
 	if guarded {
 		pr.Comments, pr.ConversationCommentsLoaded = comments, evidenceErr == nil
 		if !known {
@@ -140,16 +140,25 @@ func (p *GHProvider) GetPR(ctx context.Context, repo string, number int) (model.
 			CreatedAt: parseTime(review.SubmittedAt), Kind: "review",
 		})
 	}
-	out, err := p.run(ctx, "api", "repos/"+repo+"/pulls/"+strconv.Itoa(number)+"/comments?per_page=100", "--paginate", "--slurp")
+	out, err := p.repoAPI(ctx, repo, "/pulls/"+strconv.Itoa(number)+"/comments?per_page=100", "--paginate", "--slurp")
 	if err != nil {
 		return model.PullRequest{}, err
 	}
-	var pages [][]ghReviewComment
+	var pages [][]*ghReviewComment
 	if err := json.Unmarshal(out, &pages); err != nil {
 		return model.PullRequest{}, fmt.Errorf("parse gh review comments: %w", err)
 	}
+	if len(pages) == 0 {
+		return model.PullRequest{}, fmt.Errorf("parse gh review comments: missing pages")
+	}
 	for _, page := range pages {
+		if page == nil {
+			return model.PullRequest{}, fmt.Errorf("parse gh review comments: missing page")
+		}
 		for _, comment := range page {
+			if comment == nil {
+				return model.PullRequest{}, fmt.Errorf("parse gh review comments: missing comment")
+			}
 			pr.Comments = append(pr.Comments, model.PRComment{
 				ID: nativeCommentID(comment.ID), URL: comment.URL, UpdatedAt: parseTime(comment.UpdatedAt),
 				Author: comment.User.Login, Body: comment.Body,
@@ -189,7 +198,7 @@ func nativeCommentID(id int64) string {
 }
 
 func (p *GHProvider) conversationComments(ctx context.Context, repo string, number int) ([]model.PRComment, error) {
-	out, err := p.run(ctx, "api", "repos/"+repo+"/issues/"+strconv.Itoa(number)+"/comments?per_page=100", "--paginate", "--slurp")
+	out, err := p.repoAPI(ctx, repo, "/issues/"+strconv.Itoa(number)+"/comments?per_page=100", "--paginate", "--slurp")
 	if err != nil {
 		return nil, fmt.Errorf("fetch conversation comments: %w", err)
 	}
@@ -243,8 +252,17 @@ func (p *GHProvider) GetDiff(ctx context.Context, repo string, number int) (stri
 	return string(out), nil
 }
 
+func (p *GHProvider) repoAPI(ctx context.Context, repo, path string, flags ...string) ([]byte, error) {
+	if strings.Count(repo, "/") == 2 {
+		host, rest, _ := strings.Cut(repo, "/")
+		flags = append(flags, "--hostname", host)
+		repo = rest
+	}
+	return p.run(ctx, append([]string{"api", "repos/" + repo + path}, flags...)...)
+}
+
 func (p *GHProvider) GetCommitDiff(ctx context.Context, repo string, sha string) (string, error) {
-	out, err := p.run(ctx, "api", "/repos/"+repo+"/commits/"+sha,
+	out, err := p.repoAPI(ctx, repo, "/commits/"+sha,
 		"--header", "Accept: application/vnd.github.diff")
 	if err != nil {
 		return "", err
@@ -256,8 +274,8 @@ func (p *GHProvider) GetFileContent(ctx context.Context, repo string, path strin
 	if strings.TrimSpace(ref) == "" {
 		return "", fmt.Errorf("file ref is required")
 	}
-	apiPath := "/repos/" + repo + "/contents/" + escapeContentPath(path) + "?ref=" + url.QueryEscape(ref)
-	out, err := p.run(ctx, "api", apiPath, "--header", "Accept: application/vnd.github.raw")
+	apiPath := "/contents/" + escapeContentPath(path) + "?ref=" + url.QueryEscape(ref)
+	out, err := p.repoAPI(ctx, repo, apiPath, "--header", "Accept: application/vnd.github.raw")
 	if err != nil {
 		return "", err
 	}
@@ -503,10 +521,11 @@ type ghReviewComment struct {
 }
 
 func (p ghPR) toModel(repo string) model.PullRequest {
-	return p.toModelWithChecks(repo, parseChecks(p.StatusCheckRollup))
+	checks, known := decodeChecks(p.StatusCheckRollup)
+	return p.toModelWithChecks(repo, checks, known)
 }
 
-func (p ghPR) toModelWithChecks(repo string, checks []model.Check) model.PullRequest {
+func (p ghPR) toModelWithChecks(repo string, checks []model.Check, known bool) model.PullRequest {
 	labels := make([]string, 0, len(p.Labels))
 	for _, label := range p.Labels {
 		labels = append(labels, label.Name)
@@ -536,7 +555,7 @@ func (p ghPR) toModelWithChecks(repo string, checks []model.Check) model.PullReq
 		Additions:      p.Additions,
 		Deletions:      p.Deletions,
 		ChangedFiles:   changedFiles,
-		CIStatus:       statusFromRollup(p.StatusCheckRollup),
+		CIStatus:       statusFromChecks(checks, known),
 		Checks:         checks,
 		ReviewDecision: p.ReviewDecision,
 		MergeState:     strings.ToUpper(p.MergeStateStatus),
@@ -599,26 +618,20 @@ func parseTime(value string) time.Time {
 	return t
 }
 
-func statusFromRollup(raw json.RawMessage) string {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "unknown"
+func statusFromChecks(checks []model.Check, known bool) string {
+	status := "unknown"
+	if known && len(checks) > 0 {
+		status = "passing"
 	}
-	s := strings.ToLower(string(raw))
-	switch {
-	case strings.Contains(s, "failure") || strings.Contains(s, "failed") || strings.Contains(s, "error"):
-		return "failing"
-	case strings.Contains(s, "pending") || strings.Contains(s, "queued") || strings.Contains(s, "in_progress"):
-		return "pending"
-	case strings.Contains(s, "success") || strings.Contains(s, "completed"):
-		return "passing"
-	default:
-		return "unknown"
+	for _, check := range checks {
+		switch check.State {
+		case "FAILURE", "ERROR":
+			return "failing"
+		case "PENDING", "EXPECTED":
+			status = "pending"
+		}
 	}
-}
-
-func parseChecks(raw json.RawMessage) []model.Check {
-	checks, _ := decodeChecks(raw)
-	return checks
+	return status
 }
 
 // Keep readable entries even when another entry makes the rollup incomplete.

@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/senilio/zappr/internal/app"
@@ -21,8 +20,8 @@ import (
 
 var Version = "dev"
 
-func Run(args []string) error {
-	if len(args) == 0 {
+func Run(args []string) (err error) {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		return usage()
 	}
 	if args[0] == "version" || args[0] == "--version" || args[0] == "-v" {
@@ -37,47 +36,40 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
+	var run func(*app.App, []string) error
 	switch args[0] {
-	case "watch":
-		zappr, err := newApp(cfg)
-		if err != nil {
-			return err
-		}
-		return runWatch(zappr, cfg, args[1:])
-	case "inbox":
-		zappr, err := newApp(cfg)
-		if err != nil {
-			return err
-		}
-		return runInbox(zappr, args[1:])
-	case "approve":
-		zappr, err := newApp(cfg)
-		if err != nil {
-			return err
-		}
-		return runApprove(zappr, args[1:])
-	case "cache":
-		zappr, err := newApp(cfg)
-		if err != nil {
-			return err
-		}
-		return runCache(zappr, args[1:])
 	case "doctor":
 		return runDoctor(cfg)
-	case "help", "--help", "-h":
-		return usage()
+	case "watch":
+		run = func(a *app.App, args []string) error { return runWatch(a, cfg, args) }
+	case "inbox":
+		run = runInbox
+	case "approve":
+		run = runApprove
+	case "cache":
+		run = runCache
 	default:
 		return fmt.Errorf("unknown command %q\n\n%s", args[0], usageText())
 	}
+	zappr, closeCache, err := newApp(cfg)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := closeCache(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close cache: %w", closeErr))
+		}
+	}()
+	return run(zappr, args[1:])
 }
 
-func newApp(cfg config.Config) (*app.App, error) {
+func newApp(cfg config.Config) (*app.App, func() error, error) {
 	gh := github.NewGHProvider()
 	store, err := cache.OpenSQLite(cfg.Cache.Path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return app.New(gh, store), nil
+	return app.New(gh, store), store.Close, nil
 }
 
 func runWatch(zappr *app.App, cfg config.Config, args []string) error {
@@ -148,7 +140,10 @@ func runConfig(args []string) error {
 
 func runCache(zappr *app.App, args []string) error {
 	if len(args) == 0 || args[0] == "status" {
-		prs := zappr.Inbox(app.SortUpdated)
+		prs, err := zappr.Cache.List()
+		if err != nil {
+			return fmt.Errorf("read cache: %w", err)
+		}
 		fmt.Printf("path: %s\n", zappr.Cache.Path())
 		fmt.Printf("pull_requests: %d\n", len(prs))
 		return nil
@@ -170,7 +165,7 @@ func runDoctor(cfg config.Config) error {
 	}{
 		{name: "gh installed", err: commandExists("gh")},
 		{name: "gh authenticated", err: runQuiet("gh", "auth", "status")},
-		{name: "cache writable", err: ensureWritable(cfg.Cache.Path)},
+		{name: "cache writable", err: cache.PrepareFile(cfg.Cache.Path)},
 	}
 	failed := false
 	for _, check := range checks {
@@ -197,28 +192,23 @@ func runQuiet(name string, args ...string) error {
 	return cmd.Run()
 }
 
-func ensureWritable(path string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+func validRepo(repo string) bool {
+	// gh also accepts a hostname before the owner.
+	parts := strings.Split(repo, "/")
+	if len(parts) < 2 || len(parts) > 3 || strings.Contains(repo, "#") || strings.IndexFunc(repo, unicode.IsSpace) >= 0 {
+		return false
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return true
 }
 
 func requireRepo(args []string) (string, error) {
-	if len(args) != 1 || !strings.Contains(args[0], "/") {
-		return "", errors.New("repo required: zappr watch owner/repo")
+	if len(args) != 1 || !validRepo(args[0]) {
+		return "", errors.New("repo required: owner/repo")
 	}
 	return args[0], nil
 }
@@ -228,7 +218,7 @@ func parsePRRef(args []string) (string, int, error) {
 		return "", 0, errors.New("PR required: owner/repo#123")
 	}
 	parts := strings.Split(args[0], "#")
-	if len(parts) != 2 || !strings.Contains(parts[0], "/") {
+	if len(parts) != 2 || !validRepo(parts[0]) {
 		return "", 0, errors.New("PR must be owner/repo#123")
 	}
 	number, err := strconv.Atoi(parts[1])
@@ -256,6 +246,6 @@ Commands:
   zappr version                 print version
 
 Keys:
-	  j/k navigate  tab focus  enter inspect  a approve, y confirm  c comment  r refresh  v diff  1/2/3 summary  ? help  q quit
+  up/down navigate  tab focus  enter inspect  a approve, y confirm  c comment  r refresh PR  R refresh inbox  v diff  1/2/3 summary  ? help  q quit
 `
 }

@@ -65,6 +65,7 @@ type Model struct {
 	summaryXOffset    int
 	lastInboxRefresh  time.Time
 	inboxRefreshing   bool
+	inboxRefreshByKey bool
 	inboxRefreshErr   error
 	pollEvery         time.Duration
 	pollGeneration    uint64
@@ -353,6 +354,7 @@ func (m *Model) startInboxRefresh() tea.Cmd {
 	}
 	m.inboxRequestID = m.app.BeginInboxRefresh(m.repo)
 	m.inboxRefreshing = true
+	m.inboxRefreshByKey = false
 	return m.inboxRefreshCmd()
 }
 

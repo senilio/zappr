@@ -7,17 +7,18 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
-	goldmarkhtml "github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/v2/extension"
+	"github.com/yuin/goldmark/v2/parser"
+	goldmarkhtml "github.com/yuin/goldmark/v2/renderer/html"
 	"golang.org/x/net/html"
 )
 
 // Raw HTML is tokenized for terminal display, never executed or sent to a browser.
 // This retains expanded details content while hiding tags and bot marker comments.
-var commentMarkdown = goldmark.New(
-	goldmark.WithExtensions(extension.GFM),
-	goldmark.WithRendererOptions(goldmarkhtml.WithUnsafe()),
+var commentMarkdownParser = parser.New(parser.WithExtensions(extension.NewGFMParser()))
+var commentMarkdownRenderer = goldmarkhtml.New(
+	goldmarkhtml.WithExtensions(extension.NewGFMHTMLRenderer()),
+	goldmarkhtml.WithUnsafe(),
 )
 
 func commentPlainText(s string) string {
@@ -30,12 +31,13 @@ func commentPlainText(s string) string {
 }
 
 func (m Model) renderCommentMarkdown(body string) string {
-	var source bytes.Buffer
 	body = commentPlainText(body)
-	if err := commentMarkdown.Convert([]byte(body), &source); err != nil {
+	source := []byte(body)
+	var rendered bytes.Buffer
+	if err := commentMarkdownRenderer.Render(&rendered, source, commentMarkdownParser.Parse(source)); err != nil {
 		return body
 	}
-	z := html.NewTokenizer(&source)
+	z := html.NewTokenizer(&rendered)
 	var out, code strings.Builder
 	active := make(map[string]int)
 	var lists []int // Zero is an unordered list; positive values are ordered counters.
@@ -49,7 +51,7 @@ func (m Model) renderCommentMarkdown(body string) string {
 		start int
 	}
 	var links []link
-	pre, diff := false, false
+	pre, diff, afterBreak := false, false, false
 	hidden, cell := 0, 0
 	newline := func(count int) {
 		text := out.String()
@@ -91,14 +93,20 @@ func (m Model) renderCommentMarkdown(body string) string {
 			}
 			continue
 		}
+		trimBreak := afterBreak
+		afterBreak = false
 		if kind == html.TextToken {
 			text := commentPlainText(token.Data)
+			if trimBreak {
+				// The HTML renderer emits a newline immediately after <br>.
+				text = strings.TrimPrefix(text, "\n")
+			}
 			if pre {
 				code.WriteString(text)
 				continue
 			}
 			// Renderer-generated newlines between HTML blocks are not body text.
-			if strings.TrimSpace(text) == "" && strings.Contains(text, "\n") {
+			if active["p"] == 0 && strings.TrimSpace(text) == "" && strings.Contains(text, "\n") {
 				continue
 			}
 			style := m.theme.Styles.App
@@ -142,6 +150,7 @@ func (m Model) renderCommentMarkdown(body string) string {
 				newline(2)
 			case "br":
 				out.WriteByte('\n')
+				afterBreak = true
 			case "hr":
 				newline(2)
 				out.WriteString(m.theme.Styles.Muted.Render("───"))

@@ -410,6 +410,19 @@ func TestRefreshDropsCachedReviewersWhenPRUpdated(t *testing.T) {
 	}
 }
 
+func TestRefreshDropsReviewerAndMergeStatusOnNewHead(t *testing.T) {
+	prior := refreshPR(1, "old")
+	prior.ReviewersLoaded = true
+	prior.Reviewers = []model.Reviewer{{Login: "alice", State: "APPROVED"}}
+	prior.MergeState = "CLEAN"
+	listed := refreshPR(1, "new")
+	listed.MergeState = "UNKNOWN"
+	got := refreshOne(t, prior, listed)
+	if got.ReviewersLoaded || len(got.Reviewers) != 0 || got.MergeState != "UNKNOWN" {
+		t.Fatalf("new head inherited reviewers=%v loaded=%v merge=%s", got.Reviewers, got.ReviewersLoaded, got.MergeState)
+	}
+}
+
 func TestRefreshKeepsCachedMergeStateWhenListUnknown(t *testing.T) {
 	updated := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	for _, tc := range []struct{ cached, listed, want string }{

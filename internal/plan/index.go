@@ -62,12 +62,20 @@ func (s *scanState) payload(line string) bool {
 	return wasQuoted
 }
 func (s scanState) closed() bool { return s.heredoc == "" && !s.quoted }
-func number(s string) int        { n, _ := strconv.Atoi(s); return n }
+
+func parseCounts(fields []string) ([]int, bool) {
+	counts := make([]int, len(fields))
+	for i, field := range fields {
+		n, err := strconv.Atoi(field)
+		if err != nil {
+			return nil, false
+		}
+		counts[i] = n
+	}
+	return counts, true
+}
 
 func indexReport(r *Report) {
-	if r.aggregateText != "" {
-		indexAggregate(r)
-	}
 	for i := range r.Projects {
 		indexProject(&r.Projects[i], r.SourceComplete)
 		indexFolds(&r.Projects[i], r.SourceComplete)
@@ -161,7 +169,12 @@ func indexProject(p *Project, complete bool) {
 			}
 			return
 		}
-		t := Totals{number(m[1]), number(m[2]), number(m[3])}
+		counts, ok := parseCounts(m[1:])
+		if !ok {
+			unsupported = true
+			return
+		}
+		t := Totals{counts[0], counts[1], counts[2]}
 		if p.Totals != nil && *p.Totals != t {
 			conflict = true
 		} else {
@@ -249,7 +262,7 @@ func indexProject(p *Project, complete bool) {
 	}
 	changed := outputChanges
 	if p.Totals != nil {
-		changed = changed || p.Totals.Add+p.Totals.Change+p.Totals.Destroy > 0
+		changed = changed || p.Totals.Add > 0 || p.Totals.Change > 0 || p.Totals.Destroy > 0
 	}
 	for _, r := range p.Resources {
 		if r.Action != "read" && r.Action != "unknown" {
@@ -291,26 +304,40 @@ func sourceSpans(lines []SourceLine, start, end int) []Span {
 	return spans
 }
 
-func indexAggregate(r *Report) {
-	lines := strings.Split(r.aggregateText, "\n")
+func indexAggregate(r *Report, lines []string, advertisedCount string) (needsContinuation bool) {
 	var sections []int
 	inOutput := false
 	for i, line := range lines {
-		if line == "```diff" {
+		fence := strings.TrimRight(line, " \t")
+		if fence == "```diff" {
 			inOutput = true
 			continue
 		}
 		if inOutput {
-			if line == "```" && i+1 < len(lines) && strings.TrimSpace(lines[i+1]) == "</details>" {
-				inOutput = false
+			if fence == "```" {
+				j := i + 1
+				for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
+					j++
+				}
+				if j < len(lines) && strings.TrimSpace(lines[j]) == "</details>" {
+					inOutput = false
+				}
 			}
 			continue
+		}
+		if strings.TrimSpace(line) == continuationWarning {
+			needsContinuation = true
 		}
 		if projectSection(line) != nil {
 			sections = append(sections, i)
 		}
 		if m := aggregateTotals.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-			a := Aggregate{number(m[1]), number(m[2]), number(m[3]), number(m[4])}
+			counts, ok := parseCounts(m[1:])
+			if !ok {
+				r.Issues = append(r.Issues, "Aggregate totals out of range")
+				continue
+			}
+			a := Aggregate{counts[0], counts[1], counts[2], counts[3]}
 			if r.Aggregate != nil && *r.Aggregate != a {
 				r.Issues = append(r.Issues, "Conflicting aggregate totals")
 			}
@@ -353,7 +380,7 @@ func indexAggregate(r *Report) {
 			r.Coverage = CoverageProjects
 		}
 	}
-	expected := aggregateHeader.FindStringSubmatch(firstLine(r.aggregateText))
+	expected, err := strconv.Atoi(advertisedCount)
 	seen := map[string]bool{}
 	for _, p := range r.Projects {
 		if seen[p.ID] {
@@ -366,7 +393,9 @@ func indexAggregate(r *Report) {
 		return
 	}
 	a := r.Aggregate
-	if len(expected) < 2 || number(expected[1]) != a.Projects || len(r.Projects) != a.Projects || a.Changed+a.NoChanges+a.Failed != a.Projects {
+	if err != nil || expected != a.Projects || len(r.Projects) != a.Projects ||
+		a.Changed > a.Projects || a.Projects-a.Changed-a.NoChanges != a.Failed {
 		r.Issues = append(r.Issues, fmt.Sprintf("Aggregate/roster count mismatch (%d listed)", len(r.Projects)))
 	}
+	return needsContinuation
 }

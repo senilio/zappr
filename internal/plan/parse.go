@@ -56,9 +56,9 @@ func Parse(comments []model.PRComment, conversationComplete bool) Document {
 		c := ordered[i]
 		first := firstLine(c.Body)
 		match := projectHeader.FindStringSubmatch(first)
-		aggregate := aggregateHeader.MatchString(first)
+		aggregate := aggregateHeader.FindStringSubmatch(first)
 		orphan := first == continued
-		if match == nil && !aggregate && !orphan {
+		if match == nil && aggregate == nil && !orphan {
 			continue
 		}
 		r := Report{ID: c.Key() + ":0", SourceComplete: conversationComplete && nativeSource(c), Outcome: OutcomeUnknown, Coverage: CoverageProjects}
@@ -70,10 +70,10 @@ func Parse(comments []model.PRComment, conversationComplete bool) Document {
 		if !nativeSource(c) {
 			r.Issues = append(r.Issues, "Native comment provenance unavailable; fragment assembly disabled")
 		}
-		if aggregate {
+		if aggregate != nil {
 			r.Coverage = CoverageAggregate
-			r.aggregateText = normalize(c.Body)
-			for _, line := range strings.Split(r.aggregateText, "\n") {
+			lines := strings.Split(normalize(c.Body), "\n")
+			for _, line := range lines {
 				if projectSection(line) != nil || strings.TrimSpace(line) == "---" || strings.HasPrefix(strings.TrimSpace(line), "### Plan Summary") {
 					break
 				}
@@ -81,7 +81,7 @@ func Parse(comments []model.PRComment, conversationComplete bool) Document {
 					r.Projects = append(r.Projects, newProject(r.ID, m[1], m[2], m[3]))
 				}
 			}
-			if strings.Contains(r.aggregateText, continuationWarning) {
+			if indexAggregate(&r, lines, aggregate[1]) {
 				r.SourceComplete = false
 				r.Issues = append(r.Issues, "Report continues in another comment; multi-project continuations are not assembled")
 				awaiting++

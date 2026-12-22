@@ -55,8 +55,10 @@ func TestApproveRunsWithoutFetchingPRDetails(t *testing.T) {
 func TestApproveRejectsInvalidReferenceWithoutCallingProvider(t *testing.T) {
 	provider := &manualApprovalProvider{}
 	zappr := &app.App{GitHub: provider, Cache: cache.NewMemoryStore()}
-	if err := runApprove(zappr, []string{"owner/repo#0"}); err == nil {
-		t.Fatal("invalid PR reference accepted")
+	for _, ref := range []string{"owner/repo#0", "/repo#1", "owner/#1", "owner//repo#1", "owner/re po#1"} {
+		if err := runApprove(zappr, []string{ref}); err == nil {
+			t.Errorf("invalid PR reference accepted: %s", ref)
+		}
 	}
 	if provider.approvals != 0 || provider.fetches != 0 {
 		t.Fatalf("invalid reference called provider: %#v", provider)

@@ -23,16 +23,17 @@ func TestInboxRefreshStatusAndAge(t *testing.T) {
 	m, provider, a, b := queuedPlanModel(t, true)
 	m.width, m.height = 180, 30
 	m, cmd := keyUpdate(m, "R")
-	if header, title := stripANSI(m.headerView()), stripANSI(m.inboxTitle()); !strings.Contains(title, "↻") ||
+	if header, title := stripANSI(m.headerView()), stripANSI(m.inboxTitle()); strings.Contains(title, "↻") ||
+		!strings.Contains(stripANSI(m.View().Content), " refreshing… ") ||
 		strings.Contains(header, "loading") || strings.Contains(header, "↻") {
 		t.Fatalf("header = %q, Inbox = %q, want refreshing only in the Inbox", header, title)
 	}
 	m = deliver(m, commandResult[refreshMsg](t, cmd))
-	if m.lastInboxRefresh.IsZero() || strings.Contains(m.inboxTitle(), "↻") {
+	if m.lastInboxRefresh.IsZero() || m.inboxRefreshLabel(m.lastInboxRefresh) != "now" {
 		t.Fatalf("full success did not settle Inbox: %q at %v", m.inboxTitle(), m.lastInboxRefresh)
 	}
 	lastSuccess := m.lastInboxRefresh
-	if label := m.inboxRefreshAge(lastSuccess.Add(42 * time.Second)); label != "42s" {
+	if label := m.inboxRefreshLabel(lastSuccess.Add(42 * time.Second)); label != "40s" {
 		t.Fatalf("Inbox age = %q", label)
 	}
 	m = deliver(m, commandResult[refreshPRMsg](t, refreshPRCmd(m.app, a)))
@@ -81,15 +82,18 @@ func TestInboxRefreshAgeStaysCompact(t *testing.T) {
 		elapsed time.Duration
 		want    string
 	}{
-		{-time.Second, "0s"},
-		{9 * time.Second, "9s"},
+		{-time.Second, "now"},
+		{4 * time.Second, "now"},
+		{5 * time.Second, "5s"},
+		{9 * time.Second, "5s"},
+		{59 * time.Second, "55s"},
 		{time.Minute, "1m"},
 		{time.Hour, "1h"},
 		{24 * time.Hour, "1d"},
 		{364 * 24 * time.Hour, "364d"},
 		{2000 * 24 * time.Hour, "5y"},
 	} {
-		if got := m.inboxRefreshAge(m.lastInboxRefresh.Add(tt.elapsed)); got != tt.want {
+		if got := m.inboxRefreshLabel(m.lastInboxRefresh.Add(tt.elapsed)); got != tt.want {
 			t.Errorf("age at %v = %q, want %q", tt.elapsed, got, tt.want)
 		}
 	}
@@ -112,7 +116,7 @@ func TestInboxRefreshIgnoresSupersededResult(t *testing.T) {
 		m, cmd = keyUpdate(m, "R")
 		current := commandResult[refreshMsg](t, cmd)
 		m = deliver(m, old)
-		if m.lastInboxRefresh != lastSuccess || len(m.prs) != 2 || !strings.Contains(m.inboxTitle(), "↻") ||
+		if m.lastInboxRefresh != lastSuccess || len(m.prs) != 2 || m.inboxRefreshLabel(timeNow()) != "refreshing…" ||
 			strings.Contains(stripANSI(m.headerView()), "obsolete") || m.statusText != "fetching diff…" {
 			t.Fatalf("obsolete result affected Inbox or header: %q, %q", m.inboxTitle(), m.statusText)
 		}
@@ -206,6 +210,27 @@ func TestHeaderLoadStatusOwnership(t *testing.T) {
 			t.Fatalf("current owner with discarded file payload did not settle quietly: %q %q %q", m.statusText, m.fileContent, m.error)
 		}
 	})
+}
+
+func TestInboxRefreshBorder(t *testing.T) {
+	m, _, _, _ := observationModel(t)
+	m.lastInboxRefresh = timeNow().Add(-6 * time.Second)
+	border := m.paneStyle(FocusInbox).GetBorderStyle()
+	top := func(width int) string {
+		line, _, _ := strings.Cut(stripANSI(m.pane(m.inboxTitle(), "", width, 4, FocusInbox)), "\n")
+		return line
+	}
+	wide, narrow := top(60), top(32)
+	if !strings.HasSuffix(wide, border.Top+" 5s "+border.TopRight) {
+		t.Fatalf("unexpected age spacing: %q", wide)
+	}
+	m, _ = keyUpdate(m, "R")
+	for width, before := range map[int]string{60: wide, 32: narrow} {
+		after := top(width)
+		if strings.Index(after, "Inbox") != strings.Index(before, "Inbox") || ansi.StringWidth(after) != width {
+			t.Errorf("refresh moved title: %q -> %q", before, after)
+		}
+	}
 }
 
 func TestInboxAgeDoesNotRebuildRowLayout(t *testing.T) {

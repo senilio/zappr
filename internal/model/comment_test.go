@@ -16,10 +16,10 @@ func TestCommentKeyUsesNativeKindAndID(t *testing.T) {
 
 func TestCommentKeyFallbackIsDeterministic(t *testing.T) {
 	a := PRComment{Author: "sam", Body: "old"}
-	if a.Key() == "" || a.Key() != a.Key() {
+	b := a
+	if a.Key() == "" || a.Key() != b.Key() {
 		t.Fatal("unstable fallback")
 	}
-	b := a
 	b.Body = "new"
 	if a.Key() == b.Key() {
 		t.Fatal("legacy contents not distinguished")

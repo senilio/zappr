@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## v0.7.1
+
+### Changed
+
+- The Inbox shows a muted refresh age in five-second steps during the first minute. Manual refreshes show `refreshing…`; background polls stay quiet.
+- Updated Go to 1.27.5, Go dependencies, and CI and release tooling.
+
+### Fixed
+
+- Prevent typing after a comment is cancelled from triggering an action on another PR, and prevent repeated Enter from confirming successive Atlantis prompts.
+- Use GitHub check results for CI status, route API calls to the specified GitHub host, and report incomplete inline comment responses.
+- Clear stale review and merge status when the PR head changes. Remove closed and merged PRs even when GitHub still lists them as open.
+- Close SQLite on CLI exit, preserve skipped PRs across refreshes, report cache read and write errors, and leave existing custom cache directory permissions alone.
+- Reject negative refresh intervals at startup and malformed repository references before approval. Keep CLI help available when the config is invalid.
+- Correct Atlantis report previews, project output, and aggregate counts. Treat incomplete or overflowing totals as unreliable.
+- Keep the selected PR and its details in sync when filtering or sorting. Preserve Unicode text in the comment editor and keep long drafts visible.
+- Run the highlighted palette command and keep clicks inside dialogs from changing the selected PR.
+- Correct full-file line numbers, empty-file rendering, horizontal scrolling past tabs, Markdown line breaks, and help search with colored text.
+
 ## v0.7.0
 
 ### Added

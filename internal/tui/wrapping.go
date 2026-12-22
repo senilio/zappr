@@ -187,6 +187,14 @@ func (m Model) buildDiffLayout(content string, width int) (string, []int, []int)
 	source := -1
 	reader := m.readerContentActive()
 	for renderedRow, line := range strings.Split(content, "\n") {
+		// Raw files and fallback diffs bypass delta's output filter. Expand tabs
+		// before measuring and panning so the last columns remain reachable.
+		if !reader {
+			line = stripNonSGR(line)
+		}
+		if strings.ContainsRune(line, '\t') {
+			line = truncateANSIWidth(line, len(line)*tabStopWidth)
+		}
 		nativeSide := !reader && m.sideBySide && strings.HasPrefix(stripANSI(line), "│") && strings.Count(stripANSI(line), "│") >= 4
 		if !nativeSide || sideLineNumber.MatchString(stripANSI(line)) {
 			source++

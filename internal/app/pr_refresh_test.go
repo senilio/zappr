@@ -101,17 +101,21 @@ func TestRefreshSupersededDoesNotMutateCache(t *testing.T) {
 }
 
 func TestRefreshInboxAndPRShareFreshness(t *testing.T) {
-	for _, omit := range []bool{false, true} {
-		t.Run(map[bool]string{false: "old head", true: "omitted"}[omit], func(t *testing.T) {
+	for _, scenario := range []string{"old head", "omitted", "closed before reopening"} {
+		t.Run(scenario, func(t *testing.T) {
 			store := cache.NewMemoryStore()
 			wait, started, release := pauseRefresh(t)
 			a := New(refreshProvider{
 				list: func() ([]model.PullRequest, bool, error) {
 					wait()
-					if omit {
+					if scenario == "omitted" {
 						return nil, true, nil
 					}
-					return []model.PullRequest{refreshPR(1, "old")}, true, nil
+					listed := refreshPR(1, "old")
+					if scenario == "closed before reopening" {
+						listed.State = "CLOSED"
+					}
+					return []model.PullRequest{listed}, true, nil
 				},
 				get: func() (model.PullRequest, error) { return refreshPR(1, "new"), nil },
 			}, store)
@@ -302,6 +306,26 @@ func TestRefreshRecoveryKeepsNewerCachedHead(t *testing.T) {
 			assertCachedHead(t, store, 1, "new")
 		})
 	}
+}
+
+type failedGetCache struct{ *cache.MemoryStore }
+
+func (failedGetCache) Get(string, int) (model.PullRequest, error) {
+	return model.PullRequest{}, errCacheRead
+}
+
+func TestRefreshPRReadFailurePreservesNewerCache(t *testing.T) {
+	store := failedGetCache{cache.NewMemoryStore()}
+	old, newer := refreshPR(1, "old"), refreshPR(1, "new")
+	newer.UpdatedAt = old.UpdatedAt.Add(time.Second)
+	if err := store.Put(newer); err != nil {
+		t.Fatal(err)
+	}
+	a := New(fakeGitHub{pr: old}, store)
+	if _, err := a.RefreshPR(t.Context(), refreshRepo, 1); !errors.Is(err, errCacheRead) {
+		t.Errorf("refresh error = %v, want cache read failure", err)
+	}
+	assertCachedHead(t, store.MemoryStore, 1, "new")
 }
 
 func TestRefreshPropagatesListRepoFailure(t *testing.T) {

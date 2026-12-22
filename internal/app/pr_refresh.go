@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/senilio/zappr/internal/cache"
 	"github.com/senilio/zappr/internal/model"
 )
 
@@ -53,8 +54,13 @@ func (a *App) RefreshInbox(ctx context.Context, repo string, id uint64) ([]PRUpd
 		return nil, fetchErr
 	}
 	for _, pr := range prs {
-		if pr.Repo != repo || pr.Number <= 0 || (pr.State != "" && pr.State != "OPEN") {
-			return nil, fmt.Errorf("unexpected open PR in listing for %s", repo)
+		if pr.Repo != repo || pr.Number <= 0 {
+			return nil, fmt.Errorf("unexpected pull request in listing for %s: got %s#%d", repo, pr.Repo, pr.Number)
+		}
+		switch pr.State {
+		case "", "OPEN", "CLOSED", "MERGED":
+		default:
+			return nil, fmt.Errorf("unknown pull request state %q for %s#%d", pr.State, repo, pr.Number)
 		}
 	}
 
@@ -70,14 +76,17 @@ func (a *App) RefreshInbox(ctx context.Context, repo string, id uint64) ([]PRUpd
 		key := PRKey{Repo: repo, Number: pr.Number}
 		listed[pr.Number] = true
 		previous := a.prUpdates[key]
-		if readErr != nil && previous.PR.Number == 0 && !previous.Closed {
+		// The open search can still return a PR after it closes or merges.
+		// Its explicit state is enough to remove it without a cache baseline.
+		closed := pr.State == "CLOSED" || pr.State == "MERGED"
+		if !closed && readErr != nil && previous.PR.Number == 0 && !previous.Closed {
 			// Without a baseline, this open row could be older than the
 			// unreadable cache. Retain membership, but don't install it.
 			a.trackPRLocked(key)
 			continue
 		}
 		update, err := a.observePRLocked(key, id, pr, cacheByNumber[pr.Number], true)
-		if err == nil {
+		if err == nil && !update.Closed {
 			writes = append(writes, update.PR)
 		}
 	}
@@ -165,8 +174,12 @@ func (a *App) savePRObservation(key PRKey, id uint64, pr model.PullRequest, part
 	a.cacheRefreshMu.Lock()
 	defer a.cacheRefreshMu.Unlock()
 	cached, cacheErr := a.Cache.Get(key.Repo, key.Number)
-	if cacheErr == nil {
+	if errors.Is(cacheErr, cache.ErrNotFound) {
+		cacheErr = nil
+	} else if cacheErr == nil {
 		a.rememberCachedPRLocked(cached)
+	} else if a.prUpdates[key].PR.Number == 0 && pr.State != "CLOSED" && pr.State != "MERGED" {
+		return PRUpdate{}, cacheErr
 	}
 	update, err := a.observePRLocked(key, id, pr, cached, partial)
 	if err != nil {
@@ -174,6 +187,9 @@ func (a *App) savePRObservation(key PRKey, id uint64, pr model.PullRequest, part
 	}
 	if update.Closed {
 		return update, errors.Join(ErrPRNotOpen, a.Cache.Delete(key.Repo, key.Number))
+	}
+	if cacheErr != nil {
+		return update, cacheErr
 	}
 	return update, a.Cache.Put(update.PR)
 }
@@ -243,8 +259,8 @@ func (a *App) closePRLocked(key PRKey) PRUpdate {
 }
 
 func preservePRDetails(pr, prior model.PullRequest) model.PullRequest {
-	sameUpdate := prior.UpdatedAt.Equal(pr.UpdatedAt)
-	sameVersion := sameUpdate && prior.HeadRefOID == pr.HeadRefOID
+	sameHead := prior.HeadRefOID == pr.HeadRefOID
+	sameVersion := sameHead && prior.UpdatedAt.Equal(pr.UpdatedAt)
 	pr.Commits = prior.Commits
 	if pr.ConversationCommentsLoaded {
 		// A guard check fetches conversation but not reviews or inline
@@ -267,12 +283,12 @@ func preservePRDetails(pr, prior model.PullRequest) model.PullRequest {
 		pr.DetailsLoaded = true
 		pr.ReviewCommentsLoaded = true
 	}
-	if sameUpdate && prior.ReviewersLoaded {
+	if sameVersion && prior.ReviewersLoaded {
 		pr.Reviewers = prior.Reviewers
 		pr.ReviewersLoaded = true
 	}
 	// The list query often reports UNKNOWN while GitHub recomputes mergeability.
-	if (pr.MergeState == "" || pr.MergeState == "UNKNOWN") && prior.MergeState != "" {
+	if sameHead && (pr.MergeState == "" || pr.MergeState == "UNKNOWN") && prior.MergeState != "" {
 		pr.MergeState = prior.MergeState
 	}
 	return pr

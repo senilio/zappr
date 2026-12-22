@@ -247,7 +247,7 @@ func (m *Model) expirePRActionNotices(now time.Time) {
 	}
 }
 
-func (m *Model) reconcilePRActionConfirmation(copyPromptWasOpen bool) {
+func (m *Model) reconcilePRActionConfirmation(promptWasOpen bool) {
 	if m.copyPrompt.itemURL != "" {
 		return
 	}
@@ -279,8 +279,8 @@ func (m *Model) reconcilePRActionConfirmation(copyPromptWasOpen bool) {
 	if m.prConfirmation.token != 0 {
 		switch m.mode {
 		case ModeInbox, ModeDetail, ModeDiff:
-			// A repeated Enter from the chooser must not confirm Atlantis.
-			m.prConfirmation.interrupted = copyPromptWasOpen || m.invalidatedPRModal != ModeInbox
+			// A repeated Enter from the previous prompt must not confirm Atlantis.
+			m.prConfirmation.interrupted = promptWasOpen || m.invalidatedPRModal != ModeInbox
 		default:
 			m.prConfirmation.interrupted = true
 		}

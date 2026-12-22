@@ -342,10 +342,13 @@ func TestGetPRSurfacesInlineCommentErrors(t *testing.T) {
 	for _, tc := range []struct{ name, command, want string }{
 		{"network", "printf 'rate limit exceeded' >&2; exit 1", "rate limit exceeded"},
 		{"invalid JSON", "printf 'invalid'", "parse gh review comments"},
+		{"missing pages", "printf '[]'", "parse gh review comments"},
+		{"null page", "printf '[[],null]'", "parse gh review comments"},
+		{"null comment", "printf '[[null]]'", "parse gh review comments"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := filepath.Join(t.TempDir(), "gh")
-			script := "#!/bin/sh\ncase \"$*\" in\npr*) printf '{\"number\":7}';;\n*issues/7/comments*) printf '[[]]';;\n*) " + tc.command + ";;\nesac\n"
+			script := "#!/bin/sh\n" + emptyReviewTimelineScript() + "case \"$*\" in\npr*) printf '{\"number\":7}';;\n*issues/7/comments*) printf '[[]]';;\n*) " + tc.command + ";;\nesac\n"
 			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -357,14 +360,58 @@ func TestGetPRSurfacesInlineCommentErrors(t *testing.T) {
 	}
 }
 
+func TestCIStatusUsesCheckResults(t *testing.T) {
+	for _, tc := range []struct{ rollup, want string }{
+		{`[{"__typename":"CheckRun","name":"error handling","conclusion":"SUCCESS"}]`, "passing"},
+		{`[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"TIMED_OUT"}]`, "failing"},
+		{`[{"__typename":"CheckRun","name":"build","status":"IN_PROGRESS","completedAt":null},{"__typename":"CheckRun","name":"test","conclusion":"CANCELLED"}]`, "failing"},
+		{`[{"__typename":"StatusContext","context":"ci","state":"EXPECTED"},{"__typename":"CheckRun","name":"build","conclusion":"SUCCESS"}]`, "pending"},
+		{`[{"__typename":"CheckRun","name":"test","status":"WAITING","completedAt":null}]`, "pending"},
+		{`[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"WEIRD"}]`, "unknown"},
+		{`[]`, "unknown"},
+	} {
+		if got := (ghPR{StatusCheckRollup: []byte(tc.rollup)}).toModel("owner/repo").CIStatus; got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.rollup, got, tc.want)
+		}
+	}
+}
+
+func TestHostQualifiedRepositoryRESTCalls(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "gh")
+	script := "#!/bin/sh\n" + emptyReviewTimelineScript() + `case "$*" in
+  "pr view 7 --repo git.example.com/o/r "*) printf '{"number":7}' ;;
+  "api repos/o/r/issues/7/comments?per_page=100 "*|"api repos/o/r/pulls/7/comments?per_page=100 "*) response='[[]]' ;;
+  "api repos/o/r/commits/abc "*|"api repos/o/r/contents/main.go?ref=abc "*) response=file ;;
+  *) echo "$*" >&2; exit 1 ;;
+esac
+if [ "$1" = api ]; then
+  case "$*" in *"--hostname git.example.com"*) printf '%s' "$response" ;; *) exit 2 ;; esac
+fi
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := &GHProvider{Bin: bin}
+	const repo = "git.example.com/o/r"
+	if _, err := p.GetPR(t.Context(), repo, 7); err != nil {
+		t.Error(err)
+	}
+	if _, err := p.GetCommitDiff(t.Context(), repo, "abc"); err != nil {
+		t.Error(err)
+	}
+	if _, err := p.GetFileContent(t.Context(), repo, "main.go", "abc"); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestParseChecksFromRollup(t *testing.T) {
 	raw := []byte(`[
 		{"__typename":"CheckRun","name":"Check tflint","workflowName":"check-tflint","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-10-29T16:25:39Z","completedAt":"2026-10-29T16:27:17Z","detailsUrl":"https://example/run"},
 		{"__typename":"StatusContext","context":"atlantis/plan: sso-sso","state":"SUCCESS","startedAt":"2026-10-29T16:31:14Z","targetUrl":"https://atlantis.example/jobs/abc"}
 	]`)
-	checks := parseChecks(raw)
+	checks, _ := decodeChecks(raw)
 	if len(checks) != 2 {
-		t.Fatalf("parseChecks returned %d checks, want 2: %#v", len(checks), checks)
+		t.Fatalf("decodeChecks returned %d checks, want 2: %#v", len(checks), checks)
 	}
 	run := checks[0]
 	if run.Name != "Check tflint" || run.WorkflowName != "check-tflint" || run.State != "SUCCESS" || run.Context != "" || run.URL != "https://example/run" || run.StartedAt.IsZero() || run.CompletedAt.IsZero() {
@@ -375,9 +422,9 @@ func TestParseChecksFromRollup(t *testing.T) {
 		t.Fatalf("StatusContext = %#v", status)
 	}
 	for _, empty := range [][]byte{nil, []byte("null")} {
-		got := parseChecks(empty)
+		got, _ := decodeChecks(empty)
 		if got == nil || len(got) != 0 {
-			t.Fatalf("parseChecks(%q) = %#v, want non-nil empty slice", empty, got)
+			t.Fatalf("decodeChecks(%q) = %#v, want non-nil empty slice", empty, got)
 		}
 	}
 }
@@ -395,9 +442,9 @@ func TestParseChecksNormalizesStates(t *testing.T) {
 		{"__typename":"StatusContext","context":"i","state":"FAILURE"}
 	]`)
 	want := []string{"SUCCESS", "SUCCESS", "PENDING", "FAILURE", "", "EXPECTED", "ERROR", "PENDING", "FAILURE"}
-	checks := parseChecks(raw)
+	checks, _ := decodeChecks(raw)
 	if len(checks) != len(want) {
-		t.Fatalf("parseChecks returned %d checks, want %d", len(checks), len(want))
+		t.Fatalf("decodeChecks returned %d checks, want %d", len(checks), len(want))
 	}
 	for i, w := range want {
 		if checks[i].State != w {

@@ -1,6 +1,12 @@
 package cache
 
-import "github.com/senilio/zappr/internal/model"
+import (
+	"errors"
+
+	"github.com/senilio/zappr/internal/model"
+)
+
+var ErrNotFound = errors.New("not found")
 
 type Store interface {
 	Put(model.PullRequest) error

@@ -7,15 +7,76 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/senilio/zappr/internal/app"
 	"github.com/senilio/zappr/internal/cache"
 	"github.com/senilio/zappr/internal/config"
 )
 
+func TestHelpWorksWithBrokenConfig(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path, err := config.Init(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("theme: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var runErr error
+	output := captureStdout(t, func() { runErr = Run([]string{"--help"}) })
+	if runErr != nil || output != usageText() {
+		t.Fatalf("help: %q, error: %v", output, runErr)
+	}
+}
+
+func TestCacheCommandClosesDatabase(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	if err := Run([]string{"cache", "status"}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := config.DefaultCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"-shm", "-wal"} {
+		if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
+			t.Errorf("SQLite sidecar %s remains after last connection closed: %v", suffix, err)
+		}
+	}
+}
+
+func TestCacheStatusReportsReadFailure(t *testing.T) {
+	store, err := cache.OpenSQLite(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCache(app.New(nil, store), []string{"status"}); err == nil {
+		t.Fatal("cache status succeeded on closed database")
+	}
+}
+
+func TestEnsureWritablePreservesCustomParent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.PrepareFile(filepath.Join(dir, "custom.db")); err != nil {
+		t.Fatal(err)
+	}
+	if mode := writableFileMode(t, dir); mode != 0o755 {
+		t.Fatalf("custom directory mode changed to %o", mode)
+	}
+}
+
 func TestEnsureWritablePrivateModes(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "cache")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "zappr")
 	path := filepath.Join(dir, "zappr.db")
 
-	if err := ensureWritable(path); err != nil {
+	if err := cache.PrepareFile(path); err != nil {
 		t.Fatalf("ensureWritable: %v", err)
 	}
 	if mode := writableFileMode(t, dir); mode != 0o700 {
@@ -31,7 +92,7 @@ func TestEnsureWritablePrivateModes(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatalf("chmod cache file: %v", err)
 	}
-	if err := ensureWritable(path); err != nil {
+	if err := cache.PrepareFile(path); err != nil {
 		t.Fatalf("ensureWritable existing file: %v", err)
 	}
 	if mode := writableFileMode(t, dir); mode != 0o700 {
@@ -44,7 +105,7 @@ func TestEnsureWritablePrivateModes(t *testing.T) {
 
 func TestUsageTextOmitsAIReview(t *testing.T) {
 	text := usageText()
-	if !strings.Contains(text, "r refresh") {
+	if !strings.Contains(text, "r refresh") || !strings.Contains(text, "up/down navigate") {
 		t.Fatalf("usage text = %q, want refresh command", text)
 	}
 	if strings.Contains(strings.ToLower(text), "ai review") || strings.Contains(text, ":ai") {
@@ -61,18 +122,18 @@ func TestUsageTextOnlyIncludesThreeSummaryShortcuts(t *testing.T) {
 
 func TestNewAppUsesGitHubAndCache(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	zappr, err := newApp(config.Default())
+	zappr, closeCache, err := newApp(config.Default())
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}
 	if zappr.GitHub == nil || zappr.Cache == nil {
 		t.Fatalf("missing GitHub provider or cache: %#v", zappr)
 	}
-	store, ok := zappr.Cache.(*cache.SQLiteStore)
+	_, ok := zappr.Cache.(*cache.SQLiteStore)
 	if !ok {
 		t.Fatalf("cache = %T, want SQLiteStore", zappr.Cache)
 	}
-	if err := store.Close(); err != nil {
+	if err := closeCache(); err != nil {
 		t.Fatalf("close cache: %v", err)
 	}
 }

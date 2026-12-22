@@ -194,7 +194,7 @@ func TestPRActionConsentRequiresFreshOpenHead(t *testing.T) {
 			}
 			m, post := keyUpdateResult(m, commandResult[prActionResult](t, recheck))
 			if change == "none" {
-				m = deliver(m, commandResult[prActionResult](t, post))
+				deliver(m, commandResult[prActionResult](t, post))
 				assertCommentBody(t, provider, "atlantis plan")
 				return
 			}

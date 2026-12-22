@@ -55,3 +55,18 @@ func TestMultiProjectInferenceRequiresCompleteConsistentEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestAggregateOutputBoundaries(t *testing.T) {
+	for name, body := range map[string]string{
+		"closing whitespace": strings.ReplaceAll(fixture(t, "multi-project"), "```\n</details>", "``` \n\n</details>"),
+		"opening whitespace": strings.Replace(fixture(t, "multi-project"), "```diff\n", "```diff \n+ value = <<EOT\n4 projects, 0 with changes, 4 with no changes, 0 failed\nEOT\n", 1),
+		"literal warning":    strings.Replace(fixture(t, "multi-project"), "```diff\n", "```diff\n+ value = <<EOT\n"+continuationWarning+"\nEOT\n", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := Parse([]model.PRComment{planComment("1", body, 0)}, true).Reports[0]
+			if !r.SourceComplete || r.Outcome != OutcomeChanges || !r.Projects[3].DetailAvailable {
+				t.Fatalf("complete=%v outcome=%s issues=%v", r.SourceComplete, r.Outcome, r.Issues)
+			}
+		})
+	}
+}

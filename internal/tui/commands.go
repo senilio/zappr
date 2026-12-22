@@ -310,7 +310,20 @@ type commandMatch struct {
 func (r actionRegistry) matchingCommands(prefix string) []commandMatch {
 	prefix = strings.ToLower(prefix)
 	var matches []commandMatch
+	// Highlight an exact alias by default, while allowing cursor navigation.
+	exact, found := r.exactCommand(prefix)
+	if found {
+		for _, alias := range exact.Commands {
+			if strings.EqualFold(alias, strings.TrimSpace(prefix)) {
+				matches = append(matches, commandMatch{action: exact, alias: alias})
+				break
+			}
+		}
+	}
 	for _, action := range r.actions {
+		if found && action.ID == exact.ID {
+			continue
+		}
 		for _, command := range action.Commands {
 			if strings.HasPrefix(strings.ToLower(command), prefix) {
 				matches = append(matches, commandMatch{action: action, alias: command})
@@ -324,17 +337,4 @@ func (r actionRegistry) matchingCommands(prefix string) []commandMatch {
 func (r actionRegistry) exactCommand(input string) (tuiAction, bool) {
 	action, ok := r.commands[strings.ToLower(strings.TrimSpace(input))]
 	return action, ok
-}
-
-func ciPassing(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "passing", "success":
-		return true
-	default:
-		return false
-	}
-}
-
-func reviewApproved(decision string) bool {
-	return strings.EqualFold(strings.TrimSpace(decision), "APPROVED")
 }

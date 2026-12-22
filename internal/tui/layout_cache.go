@@ -182,7 +182,7 @@ func (m *Model) diffPane(width int) *paneLayout {
 	layout := newPaneLayout(content, width)
 	layout.sources, layout.lines = sources, strings.Split(content, "\n")
 	layout.renderedRows = renderedRows
-	m.diffLayoutCache = &diffLayoutCache{key, layout, longestLineWidth(key.content)}
+	m.diffLayoutCache = &diffLayoutCache{key, layout, longestLineWidth(content)}
 	return layout
 }
 

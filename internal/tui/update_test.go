@@ -456,7 +456,7 @@ func TestGenericActionsDispatchByOperation(t *testing.T) {
 	// Confirmed approval uses the fixed approval modal and its configured key.
 	m = updateKey(m, "Z")
 	assertMode(t, m, ModeConfirmApprove)
-	m = updateKey(m, "y")
+	updateKey(m, "y")
 	if provider.approvals != 1 {
 		t.Fatalf("approvals = %d, want 1", provider.approvals)
 	}
@@ -680,7 +680,7 @@ func TestConfiguredActionSupportsCommandOnlyAndKeyOnly(t *testing.T) {
 
 	m = openCommandAndType(m, "comment-only")
 	m = updateKey(m, "enter")
-	m = updateKey(m, "H")
+	updateKey(m, "H")
 
 	if got := strings.Join(provider.comments, ","); got != "command,key" {
 		t.Fatalf("comments = %q, want command,key", got)
@@ -1739,7 +1739,7 @@ func TestTickPollsInboxAndSelectedPR(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("tick should schedule polling commands")
 	}
-	if !m.inboxRefreshing || m.message != "" {
+	if !m.inboxRefreshing || m.message != "" || strings.Contains(m.inboxTitle(), "↻") || m.inboxRefreshLabel(timeNow()) != "" {
 		t.Fatalf("polling affected the wrong status: inbox=%v header=%q", m.inboxRefreshing, m.message)
 	}
 	sequence := cmd()
@@ -2488,8 +2488,8 @@ func TestRefreshAllCommandRefreshesInbox(t *testing.T) {
 	if cmd == nil {
 		t.Fatal(":refresh-all should return refresh command")
 	}
-	if !m.inboxRefreshing || !strings.Contains(m.inboxTitle(), "↻") || m.statusActive {
-		t.Fatalf("refreshing should appear only in Inbox title: Inbox=%q header=%q", m.inboxTitle(), m.statusText)
+	if !m.inboxRefreshing || m.inboxRefreshLabel(timeNow()) != "refreshing…" || m.statusActive {
+		t.Fatalf("expected manual Inbox refresh feedback, header=%q", m.statusText)
 	}
 }
 
@@ -2784,7 +2784,7 @@ func TestAtlantisPlanImmediatePresetGuarded(t *testing.T) {
 	m, provider = atlantisGuardModel(t, cfg, model.PullRequest{Number: 1, Repo: "org/repo"})
 	provider.getPR = model.PullRequest{Number: 1, Repo: "org/repo", State: "OPEN", HeadRefOID: "abc"}
 	next, cmd = m.Update(tea.KeyPressMsg{Text: "P"})
-	m = runAtlantis(t, next.(Model), cmd)
+	runAtlantis(t, next.(Model), cmd)
 	assertCommentBody(t, provider, "atlantis plan")
 }
 

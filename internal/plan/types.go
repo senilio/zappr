@@ -35,7 +35,6 @@ type Report struct {
 	CommitVerified bool
 	Issues         []string
 	LatestActivity time.Time
-	aggregateText  string
 }
 type Source struct {
 	CommentKey, URL      string

@@ -9,8 +9,7 @@ import (
 
 func TestWrapConfigRoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	cfg, err := Load()
-	if err != nil {
+	if _, err := Load(); err != nil {
 		t.Fatal(err)
 	}
 	path, _ := DefaultConfigPath()
@@ -21,7 +20,7 @@ func TestWrapConfigRoundTrip(t *testing.T) {
 	if err := os.WriteFile(path, []byte("theme: light\nsort: updated\nhide_drafts: false\nwrap:\n  inbox: true\n  summary: true\n  diff: true\nactions:\n  toggle-wrap:\n    keys: [W]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err = Load()
+	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}

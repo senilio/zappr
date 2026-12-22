@@ -212,6 +212,33 @@ func TestPlanAggregateOnlyHasExplicitMissingDetail(t *testing.T) {
 	if !strings.Contains(m.currentDiffContent(), "individual project output is unavailable") {
 		t.Fatal("aggregate invented project detail")
 	}
+	m.prs[0].ConversationCommentsLoaded = false
+	m.reconcilePlan()
+	if strings.Contains(m.currentDiffContent(), "outcome is reported by the aggregate") {
+		t.Fatal("incomplete aggregate claimed an individual project result")
+	}
+}
+
+func TestPlanPreviewShowsOnlyPreviewedEvidence(t *testing.T) {
+	m := planModel(t)
+	other := m.prs[0].Comments[0]
+	other.ID, other.URL = "202", ""
+	m.prs[0].Comments = append(m.prs[0].Comments, other)
+	m.reconcilePlan()
+	m.planState.nodeID = "report:" + m.planState.doc.Reports[1].ID
+	text := m.planRenderedDetail().Text
+	if strings.Contains(text, "source complete") || !strings.Contains(text, "Native comment provenance unavailable") {
+		t.Fatal(text)
+	}
+}
+
+func TestPlanProjectIncludesOutputAlongsideResources(t *testing.T) {
+	m := planModel(t)
+	report, _ := m.selectedPlanReport()
+	m.planState.nodeID = report.Projects[0].ID
+	if text := m.planRenderedDetail().Text; !strings.Contains(text, report.Projects[0].Text) {
+		t.Fatal(text)
+	}
 }
 
 func TestPlanReaderCommandDoesNotShadowAtlantisPlanWorkflow(t *testing.T) {

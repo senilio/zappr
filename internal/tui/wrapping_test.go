@@ -14,7 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/senilio/zappr/internal/config"
 	"github.com/senilio/zappr/internal/model"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestWrappedSummaryRetainsContentAndSelectionRows(t *testing.T) {

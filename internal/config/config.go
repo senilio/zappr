@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 var (
@@ -461,6 +461,9 @@ func Parse(data []byte) (Config, error) {
 	}
 	if err := validateActions(cfg.Actions); err != nil {
 		return cfg, err
+	}
+	if cfg.Refresh.Interval < 0 {
+		return cfg, errors.New("refresh.interval must not be negative")
 	}
 	if cfg.Refresh.Interval == 0 {
 		cfg.Refresh.Interval = Duration(2 * time.Minute)

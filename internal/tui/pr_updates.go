@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"unicode/utf8"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/senilio/zappr/internal/app"
 	"github.com/senilio/zappr/internal/model"
@@ -110,10 +112,22 @@ func (m *Model) cancelPRModal() {
 	m.commandInput, m.comment = "", ""
 }
 
+const cancelledCommentMessage = "comment cancelled: original PR unavailable; typing paused"
+
 func (m *Model) invalidatePRModal() {
 	m.invalidatedPRModal = m.mode
 	m.cancelPRModal()
 	m.message = "action cancelled: original PR is no longer available"
+	if m.invalidatedPRModal == ModeComment {
+		m.message = cancelledCommentMessage
+	}
+}
+
+func (m *Model) resumeAfterComment() {
+	m.invalidatedPRModal = ModeInbox
+	if m.message == cancelledCommentMessage {
+		m.message = ""
+	}
 }
 
 // Do not let a late answer to an invalidated prompt become a shortcut on
@@ -123,7 +137,13 @@ func (m *Model) consumeInvalidatedPRInput(key string) bool {
 	var submit, cancel string
 	switch m.invalidatedPRModal {
 	case ModeComment:
-		context, submit, cancel = actionContextComment, "comment-submit", "comment-cancel"
+		// Text already being typed can include immediate write shortcuts.
+		action, _ := m.actions.actionForKey(actionContextComment, key)
+		if action.ID == "comment-backspace" || utf8.RuneCountInString(key) == 1 {
+			return true
+		}
+		m.resumeAfterComment()
+		return action.ID == "comment-submit" || action.ID == "comment-cancel"
 	case ModeCommand:
 		context, submit, cancel = actionContextCommand, "command-submit", "command-cancel"
 	case ModeConfirmApprove:

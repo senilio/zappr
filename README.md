@@ -1,7 +1,7 @@
 # zappr
 
 [![CI](https://github.com/senilio/zappr/actions/workflows/ci.yml/badge.svg)](https://github.com/senilio/zappr/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/Go-1.27.3%2B-00ADD8?logo=go)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go)](https://go.dev/)
 
 Terminal-first pull request inbox for fast, human-owned GitHub review triage.
 
@@ -53,7 +53,7 @@ Homebrew support not available yet; track releases or build from source.
 
 ## Requirements
 
-- Go 1.27.3+
+- Go 1.27.5+
 - GitHub CLI: `gh`
 - Authenticated GitHub CLI session: `gh auth login`
 
@@ -87,7 +87,7 @@ These standard navigation, pane switching, selection, confirmation, help, and
 quit controls are built in and cannot be configured:
 
 ```text
-j/k          navigate inbox
+up/down      navigate inbox
 enter        inspect selected PR
 y            confirm
 tab          cycle focus
@@ -107,8 +107,7 @@ The following PR/view actions use their default aliases and may be configured:
 comment editor, `r` refreshes the selected PR, `R` refreshes the inbox, `v`
 toggles the diff pane (shown by default), `d` toggles the PR description in the large pane, `V` opens the full diff pager, `s` toggles side-by-side
 diff, `w` toggles wrapping in the focused pane, `x` expands file content,
-`n`/`p` and `[`/`]` move between files or
-commits, and `o` opens the PR. `C` copies the PR URL by default. Configure
+and `o` opens the PR. `C` copies the PR URL by default. Configure
 [`copy_url`](#copying-urls) to copy an item link or ask in Files, Commits, or
 Activity. The [Plan reader](#plan-reader)
 uses the basic navigation keys. Command palette
@@ -144,9 +143,10 @@ Keyboard shortcuts are available via `?`.
 
 ### Inbox status
 
-The Inbox header shows `↻` during a full refresh (`R` or automatic polling).
-A compact counter at the right edge, such as `42s`, shows the age of the last
-successful full refresh. Refresh errors appear in the app header above the
+The Inbox border shows the time since the last successful full refresh in
+muted text (`now`, `5s`, `10s`, …, `1m`). Automatic polling is silent.
+Pressing `R` temporarily replaces the age with `refreshing…` when space
+allows. Refresh errors appear in the app header above the
 panes. Refreshing one PR with `r` only updates that PR's row.
 
 Each inbox item has two rows: its title, then `#number by author` with status
@@ -175,8 +175,9 @@ The ANSI theme uses foreground colors only.
 
 ### Command palette
 
-Press `:` to open the command palette. Type a command prefix to filter; press
-`Enter` on an exact match to execute.
+Press `:` to open the command palette. Type a prefix to filter, use the arrow
+keys to select a command, and press `Enter` to run the highlighted command.
+An exact match appears first.
 
 | Command | Action |
 |---------|--------|
@@ -186,7 +187,7 @@ Press `:` to open the command palette. Type a command prefix to filter; press
 | `:update`| Update PR branch with base branch (prompts for confirmation) |
 | `:block` | Request changes on PR to block merge (prompts for confirmation) |
 | `:merge` | Merge active PR via squash and delete branch (prompts for confirmation) |
-| `:refresh-all` | Refresh full inbox |
+| `:refresh-all` | Refresh full inbox when configured as shown below (default key: `R`) |
 | `:colorscheme` | Change color scheme |
 | `:reload` | Reload configuration from disk |
 
@@ -284,7 +285,7 @@ actions:
 ```
 
 Configurable built-in IDs: `open-pr`, `copy-pr-url`, `refresh-pr`,
-`refresh-inbox`, `reload`, `toggle-diff`, `toggle-description`, `toggle-wrap`, `open-diff-pager`, `next-file`, `prev-file`,
+`refresh-inbox`, `reload`, `toggle-diff`, `toggle-description`, `toggle-wrap`, `open-diff-pager`,
 `toggle-side-by-side`, `toggle-file-content`, `toggle-draft`, `toggle-automerge`, `close-pr`,
 `update-branch`, `request-changes`, and `merge-pr`. Generic action
 IDs include the default `approve`, `approve-now`, and `comment` entries.
